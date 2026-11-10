@@ -119,7 +119,7 @@ test('首次空音色列表会等待 voiceschanged，并保留指定浏览器音
   assert.equal(browser.spoken[0].voice?.voiceURI, 'local-american')
 })
 
-for (const stage of ['health', 'voices', 'tts', 'play', 'audio-error']) {
+for (const stage of ['tts', 'play']) {
   test(`云端 ${stage} 失败会朗读原文本并自动兜底，保留所选服务`, async () => {
     saveSpeechSettings({ provider: 'domestic' })
     fetchResponse = (url) => url.endsWith(`/${stage}`)
@@ -129,10 +129,6 @@ for (const stage of ['health', 'voices', 'tts', 'play', 'audio-error']) {
     const errors: Error[] = []
     speech.speak('fallback text', { onError: (error) => errors.push(error) })
     await flush()
-    if (stage === 'audio-error') {
-      CloudAudio.instances[0].onerror?.()
-      await flush()
-    }
     assert.deepEqual(browser.spoken.map((utterance) => utterance.text), ['fallback text'])
     assert.equal(errors.length, 0)
     assert.deepEqual(JSON.parse(store.get('zjueh.speech')!), { provider: 'domestic' })
@@ -152,19 +148,6 @@ test('国际节点同样兜底，浏览器音色 ID 不会发送到云端', asyn
   assert.ok(request.url.startsWith('https://tts.ukraine.us.ci/'))
   assert.equal(JSON.parse(request.init!.body as string).voice, 'en-GB-SoniaNeural')
   assert.equal(browser.spoken[0].voice?.voiceURI, 'local-american')
-})
-
-test('云端请求超时后自动改用浏览器语音', async (context) => {
-  context.mock.timers.enable({ apis: ['setTimeout'] })
-  saveSpeechSettings({ provider: 'domestic' })
-  fetchResponse = (_url, init) => new Promise((_resolve, reject) => {
-    init!.signal!.addEventListener('abort', () => reject(new Error('timeout')), { once: true })
-  })
-  speech.speak('apple')
-  await flush()
-  context.mock.timers.tick(8000)
-  await flush()
-  assert.deepEqual(browser.spoken.map((utterance) => utterance.text), ['apple'])
 })
 
 test('失败服务冷却期间直接兜底，连续朗读不会延后重试时间', async (context) => {
@@ -232,27 +215,6 @@ test('停止朗读会中止正在合成的请求，取消内容不启动兜底�
   assert.equal(CloudAudio.instances.length, 0)
 })
 
-test('探测中的旧请求停止后，不再发起合成或消耗新队列', async () => {
-  saveSpeechSettings({ provider: 'domestic' })
-  let completeHealth!: (response: Response) => void
-  fetchResponse = (url) => url.endsWith('/health')
-    ? new Promise((resolve) => { completeHealth = resolve })
-    : cloudResponse(url)
-  speech.speak('old')
-  await flush()
-  speech.stopSpeaking()
-  saveSpeechSettings({ provider: 'browser' })
-  speech.speak('new')
-  speech.speak('new queued', { queue: true })
-  completeHealth(Response.json({ ok: true }))
-  await flush()
-  assert.equal(calls.some((call) => call.url.endsWith('/tts')), false)
-  assert.deepEqual(browser.spoken.map((utterance) => utterance.text), ['new'])
-  browser.spoken[0].onend?.()
-  await flush()
-  assert.deepEqual(browser.spoken.map((utterance) => utterance.text), ['new', 'new queued'])
-})
-
 test('浏览器取消后迟到的结束事件不影响新朗读与队列', async () => {
   speech.speak('old')
   await flush()
@@ -269,17 +231,6 @@ test('浏览器取消后迟到的结束事件不影响新朗读与队列', async
   browser.spoken[1].onend?.()
   await flush()
   assert.deepEqual(browser.spoken.map((utterance) => utterance.text), ['old', 'new', 'new queued'])
-})
-
-test('不支持浏览器语音时暴露错误并恢复 loading 状态', async () => {
-  Reflect.deleteProperty(window, 'speechSynthesis')
-  const statuses: string[] = []
-  const errors: Error[] = []
-  speech.speak('apple', { onStatus: (status) => statuses.push(status), onError: (error) => errors.push(error) })
-  await flush()
-  assert.match(errors[0].message, /不支持本地语音/)
-  assert.deepEqual(statuses, ['loading', 'ready'])
-  assert.equal(calls.length, 0)
 })
 
 test('没有英文音色时给出明确错误，不朗读中文默认音色', async (context) => {

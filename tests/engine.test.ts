@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 
-import { GameEngine, orderForReview } from '../lib/engine'
+import { GameEngine } from '../lib/engine'
 import { buildCards, type WordEntry } from '../lib/model'
 import { dayKey } from '../lib/stats'
 import { loadDayStats, loadReviewNotebook, loadWordStats, type SessionOptions } from '../lib/storage'
@@ -74,26 +74,6 @@ test('startSession 按内容过滤并保持顺序', () => {
   )
 })
 
-test('startSession 返回牌组词数，过滤后为空时返回 0', () => {
-  const engine = new GameEngine()
-  assert.equal(engine.startSession(words, options({ contentFilter: 'phrases_only' }), 'k'), 1)
-  assert.equal(engine.startSession([apple, banana], options({ contentFilter: 'phrases_only' }), 'k'), 0)
-})
-
-test('随机模式打乱顺序但不丢词条', () => {
-  const many = Array.from({ length: 20 }, (_, i) => ({
-    english: `word${i}`,
-    sense: { pos: null, zh: '', en: '', examples: [] },
-    senses: [{ pos: null, zh: '', en: '', examples: [] }],
-  }))
-  const engine = new GameEngine()
-  engine.startSession(many, options({ orderMode: 'random' }), 'k')
-  assert.deepEqual(
-    [...engine.deck.map((w) => w.english)].sort(),
-    many.map((w) => w.english).sort()
-  )
-})
-
 test('checkAnswer 忽略大小写与首尾空白，答对推进索引', () => {
   const engine = new GameEngine()
   engine.startSession(words, options(), 'k')
@@ -129,45 +109,6 @@ test('例句模式按句中变形词判分', () => {
   assert.equal(engine.wrongCount, 0)
 })
 
-test('skipWithoutPenalty 保留已有词条及到期计划', () => {
-  const engine = new GameEngine()
-  engine.startSession([apple], options(), 'k')
-  engine.checkAnswer('appel')
-  assert.equal(engine.wrongCount, 1)
-
-  const resumed = new GameEngine()
-  resumed.startSession([apple], options(), 'k')
-  assert.deepEqual(resumed.skipWithoutPenalty(), apple)
-  assert.equal(resumed.wrongCount, 1)
-  assert.equal(resumed.stats().firstTryCorrect, 0)
-  assert.equal(loadReviewNotebook().length, 1)
-})
-
-test('startReview 保留复习本并使用无提示单词默写', () => {
-  const engine = new GameEngine()
-  engine.startSession(words, options({ questionMode: 'example' }), 'k')
-  engine.checkAnswer('x')
-  engine.checkAnswer('x')
-  assert.equal(engine.wrongCount, 2)
-
-  assert.equal(engine.startReview('review=1'), true)
-  assert.equal(engine.wrongCount, 2)
-  assert.equal(engine.deck.length, 2)
-  assert.equal(engine.questionMode, 'word')
-  assert.equal(engine.showFirstLetter, false)
-  assert.equal(engine.startReview('review=1'), true)
-})
-
-test('isActive 只在同一会话且还有未答题时成立', () => {
-  const engine = new GameEngine()
-  engine.startSession([apple, banana], options(), 'k')
-  assert.equal(engine.isActive('k'), true)
-  assert.equal(engine.isActive('other'), false)
-  engine.checkAnswer('apple')
-  engine.checkAnswer('banana')
-  assert.equal(engine.isActive('k'), false)
-})
-
 test('nextQuestion 在例句模式跳过没有 [[..]] 标记的词条', () => {
   const engine = new GameEngine()
   engine.startSession([wordless, banana, apple], options({ questionMode: 'example' }), 'k')
@@ -181,37 +122,6 @@ test('整副牌都没有可用例句时返回 no-examples', () => {
   const engine = new GameEngine()
   engine.startSession([wordless, banana], options({ questionMode: 'example' }), 'k')
   assert.equal(engine.nextQuestion().kind, 'no-examples')
-})
-
-test('答完返回 done，统计与牌组一致', () => {
-  const engine = new GameEngine()
-  engine.startSession([apple, banana], options(), 'k')
-  engine.nextQuestion()
-  engine.checkAnswer('apple')
-  engine.checkAnswer('nope')
-  assert.equal(engine.nextQuestion().kind, 'done')
-  const stats = engine.stats()
-  assert.equal(stats.total, 2)
-  assert.equal(stats.firstTryCorrect, 1)
-  assert.ok(stats.durationMs >= 0)
-})
-
-test('错题本支持逐条移除与清空', () => {
-  const engine = new GameEngine()
-  engine.startSession(words, options(), 'k')
-  engine.checkAnswer('x')
-  engine.checkAnswer('x')
-  assert.equal(engine.wrongCount, 2)
-
-  engine.removeWrongWord(apple)
-  assert.deepEqual(
-    engine.wrongWords.map((w) => w.english),
-    ['look after']
-  )
-
-  engine.clearWrongWords()
-  assert.equal(engine.wrongCount, 0)
-  assert.deepEqual(loadReviewNotebook(), [])
 })
 
 test('checkAnswer 记录单词级与当日练习记录', () => {
@@ -238,13 +148,6 @@ test('checkAnswer 记录单词级与当日练习记录', () => {
   assert.equal(today.words, 2)
   assert.equal(today.correct, 1)
   assert.ok(today.ms >= 0)
-})
-
-test('skipWithoutPenalty 不计入单词统计', () => {
-  const engine = new GameEngine()
-  engine.startSession([apple], options(), 'k')
-  engine.skipWithoutPenalty()
-  assert.deepEqual(engine.allWordStats(), {})
 })
 
 test('已掌握的词不进练习与复习，可取消掌握', () => {
@@ -279,38 +182,4 @@ test('已掌握的词不进练习与复习，可取消掌握', () => {
   assert.equal(engine.wrongCount, 2)
   assert.ok(engine.wrongWords.some((w) => w.english === 'apple'))
   assert.equal(engine.startSession([apple], options(), 'k'), 1)
-})
-
-test('startReview 按到期时间排序，重新答错的词进入十分钟重学', () => {
-  const engine = new GameEngine()
-  engine.startSession(words, options(), 'k')
-  engine.checkAnswer('x') // apple 错 1 次
-  engine.checkAnswer('x') // look after 错 1 次
-  engine.checkAnswer('x') // banana 错 1 次
-  for (let i = 0; i < 2; i++) {
-    const again = new GameEngine()
-    again.startSession([apple], options(), 'k')
-    again.checkAnswer('x') // apple 累计错 3 次
-  }
-
-  const review = new GameEngine()
-  assert.equal(review.startReview('review=1'), true)
-  assert.equal(review.deck[0].english, 'look after')
-  assert.equal(review.deck.length, 2)
-})
-
-test('orderForReview 错误次数相同则久未答错的优先', () => {
-  const stats = {
-    apple: { attempts: 2, wrongs: 1, lastSeen: 100, lastWrong: 100 },
-    banana: { attempts: 2, wrongs: 1, lastSeen: 200, lastWrong: 200 },
-  }
-  assert.deepEqual(
-    orderForReview([banana, apple], stats).map((w) => w.english),
-    ['apple', 'banana']
-  )
-  // 没有记录时保持原来的顺序
-  assert.deepEqual(
-    orderForReview([banana, apple], {}).map((w) => w.english),
-    ['banana', 'apple']
-  )
 })

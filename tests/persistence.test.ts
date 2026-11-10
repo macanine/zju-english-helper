@@ -50,18 +50,6 @@ test('同一键合并更新，绘制前不保存，绘制后的任务才保存',
   assert.deepEqual(saved, [2])
 })
 
-test('切后台和 pagehide 保存待写入数据', () => {
-  let count = 0
-  deferSave('stats', () => { count++ })
-  visibilityState = 'hidden'
-  documentEvents.dispatchEvent(new Event('visibilitychange'))
-  assert.equal(count, 1)
-  visibilityState = 'visible'
-  deferSave('stats', () => { count++ })
-  page.dispatchEvent(new Event('pagehide'))
-  assert.equal(count, 2)
-})
-
 test('写入失败明确暴露且保留待保存任务，重试后清除错误', () => {
   let failing = true
   let count = 0

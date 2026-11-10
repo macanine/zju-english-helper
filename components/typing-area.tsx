@@ -238,12 +238,12 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     while (p < min && oldVal[p] === newVal[p]) p++
     // 音效只在输入事件里响（一次输入最多一响），不放渲染副作用
     const added = newVal.slice(p)
-    if (prefs?.keySound && added) {
-      const anyWrong = [...added].some(
-        (ch, i) => ch.toLowerCase() !== answer[hintLen + p + i]?.toLowerCase()
-      )
-      anyWrong ? playWrong() : playKey()
-    }
+    // 在事件路径同步记错：同一批输入里打错又立刻退格时，渲染副作用观察不到错误格
+    const anyWrong = [...added].some(
+      (ch, i) => ch.toLowerCase() !== answer[hintLen + p + i]?.toLowerCase()
+    )
+    if (anyWrong && status === 'typing') hadMistakeRef.current = true
+    if (prefs?.keySound && added) anyWrong ? playWrong() : playKey()
     for (let i = 0; i < oldVal.length - p; i++) backspace()
     for (const ch of added) typeChar(ch)
   }
