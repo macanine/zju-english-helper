@@ -64,7 +64,7 @@ npm run android:build # 打通用 APK 到 src-tauri/gen/android/app/build/output
 - `getEngine()` 创建的单例会读 `localStorage`。只从挂载后可用的 `useEngine()` 或用户事件访问；不要在组件渲染期、模块顶层或服务端读取引擎。
 - 首页在范围有效时空闲预热所选单元和练习路由；页面隐藏、启用省流或慢速网络时跳过预热。开局与预热共用单元请求，预热失败不缓存，实际开局仍要重试并展示错误。
 - 组件取设置、偏好和统计走 `lib/hooks.ts`。新增引擎订阅 hook 时复用内部 `useEngineValue(read, fallback)`，其中 `read` 必须是模块级稳定函数。
-- `engine.checkAnswer()` 无论答对或答错都会推进。独立全程无错才计首次正确；打错后修正、看答案或首字母提示都不算独立回忆。跳过通过 `skipWithoutPenalty()`，不记学习统计、不修改复习计划、不删除词条。
+- `engine.checkAnswer()` 无论答对或答错都会推进。全程无错且未看答案才计首次正确；打错后修正或看答案不计首次正确并记入复习本。首字母提示属于常规考试/练习选项，不单独视为错误或辅助失败。跳过通过 `skipWithoutPenalty()`，不记学习统计、不修改复习计划、不删除词条。
 - 错题本、已掌握和单词统计按 `card.english`（单词）记录，而不是按释义记录。一个单词的多个释义通过 `SenseCard.senses` 展示。视图使用 `engine.stats()` 展示本轮数据，不另算一套。
 - 复习本统一保存收藏、主动加入和自动错题，收藏不自动加入计划。`lib/review.ts` 定义间隔 1/2/4/7/15/30 天及重学规则；首次自动错题立即到期，已有词失败 10 分钟后重学。开始复习不清空词条，按到期时间取最多 20 词快照，无首字母提示，列出全部释义。只有计划复习中的到期独立成功升级，额外练习不延期，同轮失败优先。已稳固默认不进入常规练习，includeConsolidated 可覆盖；暂停/稳固词实际失败重新激活。
 
@@ -107,7 +107,7 @@ npm run android:build # 打通用 APK 到 src-tauri/gen/android/app/build/output
 - 练习题面与输入区分区显示；英文例句用 `.serif-en`，中文提示独立成行，词性与释义分开对齐，避免把中文提示插进英文句子。字母格按完整单词分组换行，字号根据输入区宽度和最长单词缩放；透明输入层仍保持至少 16px 字号。
 
 - `components/typing-area.tsx` 用单个透明、受控 `<input>` 同时接收桌面键盘和移动软键盘输入；通过新旧 value 的 diff 触发音效与记错，逐字母格子直接由受控输入推导。不要加全局 `keydown` 监听，也不要用 `key` 强制重挂载打字区，否则会打断输入焦点。
-- 处理输入先经过 `acceptInput()`：裁掉超出答案长度的字符，并吞掉当前答案位置不需要的空格，保证输入与格子逐位对应。首字母提示占据首格，用户照着整词输入时要由 `normalizeInput()` 去掉重复的提示首字母。
+- 处理输入先经过 `acceptInput()`：裁掉超出答案长度的字符，并吞掉当前答案位置不需要的空格，保证输入与格子逐位对应。首字母提示以幽灵字母形式显示在每个词首个字母/数字格中（由 `firstLetterIndices()` 计算），用户仍从首字母起完整拼写，不跳格。
 - 保持四种状态 `typing / complete / reveal / error`：正确字符绿色、错误字符红色并保留，退格可修正且已正确字符继续保持正确色；全对后约 420ms 自动推进，空格或 Enter 可立即推进。Tab 跳过并 `preventDefault`，但 Shift+Tab 应允许离开输入区。Esc 显示答案并按错题记。
 - 音效由 `lib/sound.ts` 使用 Web Audio 合成，由 `Prefs.keySound` 控制；只在输入 diff 的事件路径触发一次，不要放入 state updater（Strict Mode 下可能重复执行）。启用练习朗读时，听写模式在题目出现时通过所选语音服务朗读，答对后排队朗读作答答案；普通默写和例句填空不能提前泄露答案。浏览器朗读由 `lib/browser-speech.ts` 使用 `speechSynthesis` 实现，等待首次 `voiceschanged` 并优先选本机英文音色；音色 ID 只在所属服务中匹配，切换服务后失配时自动选英文音色。云端与浏览器共享播放队列，播放结束后才出队；停止朗读要取消合成请求、音频、浏览器朗读和队列，旧请求或取消事件不能启动兜底或后续播放。兜底状态变化不能让同一道听写题重复自动朗读。
 - `useSearchParams` 所在路由首屏显示 Suspense fallback 属预期行为。`next.config.mjs` 的 `trailingSlash: true` 生成 `out/<route>/index.html`；词库 fetch 使用 `/data/...` 绝对路径，部署到站点子路径时需要相应配置，不能直接双击 `out/index.html`。

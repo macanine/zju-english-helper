@@ -411,7 +411,7 @@ export class GameEngine {
     if (!word) return false
     const correct = (opts?.expected ?? word.english).toLowerCase()
     const isCorrect = userInput.trim().toLowerCase() === correct
-    const assisted = opts?.assisted === true || this.showFirstLetter
+    const assisted = opts?.assisted === true
     const firstTry = isCorrect && !opts?.markWrong && !assisted
     if (firstTry) {
       this.firstTryCorrect++

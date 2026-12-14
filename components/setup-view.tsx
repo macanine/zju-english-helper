@@ -148,7 +148,6 @@ export function SetupView() {
     CONTENT_FILTER_LABELS[settings.contentFilter],
     settings.orderMode === 'random' ? '随机' : '顺序',
     settings.includeConsolidated && '含已稳固词',
-    settings.showFirstLetter && '首字母提示',
     settings.questionMode !== 'example' && settings.mergeMode !== 'sense' &&
       (settings.mergeMode === 'all' ? '合并多义词（全部释义）' : '合并多义词（首条释义）'),
   ].filter(Boolean).join(' · ')
@@ -260,6 +259,13 @@ export function SetupView() {
                 <SegmentedControl.Item value="example">例句填空</SegmentedControl.Item>
               </SegmentedControl.Root>
 
+              <SetupToggle
+                id="practice-show-first-letter"
+                label="显示首字母"
+                checked={settings.showFirstLetter}
+                onCheckedChange={(showFirstLetter) => update({ ...settings, showFirstLetter })}
+              />
+
               <details className="disclosure-panel">
                 <summary className="disclosure-trigger">
                   <span className="disclosure-copy">
@@ -303,9 +309,6 @@ export function SetupView() {
                     <SetupToggle id="practice-include-consolidated" label="包含已稳固词"
                       checked={settings.includeConsolidated === true}
                       onCheckedChange={(includeConsolidated) => update({ ...settings, includeConsolidated })} />
-                    <SetupToggle id="practice-show-first-letter" label="显示首字母提示"
-                      checked={settings.showFirstLetter}
-                      onCheckedChange={(showFirstLetter) => update({ ...settings, showFirstLetter })} />
                     <SetupToggle id="practice-merge-senses" label="多义词只考一次"
                       checked={settings.mergeMode !== 'sense'}
                       disabled={settings.questionMode === 'example'}
@@ -338,7 +341,9 @@ export function SetupView() {
                   {selectedBook?.name ?? '未选择词书'}
                 </Text>
                 <Text as="div" size="1" color="gray">
-                  {noUnits ? '请选择至少一个单元' : `${settings.units.length} 个单元 · ${QUESTION_MODE_LABELS[settings.questionMode]}`}
+                  {noUnits
+                    ? '请选择至少一个单元'
+                    : `${settings.units.length} 个单元 · ${QUESTION_MODE_LABELS[settings.questionMode]}${settings.showFirstLetter ? ' · 显示首字母' : ''}`}
                 </Text>
               </Box>
               <Button

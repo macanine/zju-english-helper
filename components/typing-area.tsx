@@ -1,11 +1,11 @@
 'use client'
 
 import * as React from 'react'
-import { Eye, EyeOff, SkipForward, Volume2, X, Star } from 'lucide-react'
-import { Button, Card, Container, Flex, IconButton, Progress, Text } from '@radix-ui/themes'
+import { Eye, EyeOff, Lightbulb, SkipForward, Volume2, X, Star } from 'lucide-react'
+import { Button, Card, Container, Flex, IconButton, Progress, Switch, Text } from '@radix-ui/themes'
 import type { GameEngine } from '@/lib/engine'
-import { usePrefs } from '@/lib/hooks'
-import { extractBlanks, pickExample, type SenseCard } from '@/lib/model'
+import { usePrefs, useSettings } from '@/lib/hooks'
+import { extractBlanks, firstLetterIndices, pickExample, type SenseCard } from '@/lib/model'
 import type { Session, SessionStats } from '@/lib/session'
 import { playDone, playKey, playSkip, playWrong } from '@/lib/sound'
 import { speak, useSpeechProvider } from '@/lib/speech'
@@ -44,22 +44,27 @@ interface Cell {
 const CELL_COLOR: Record<CellState, string> = {
   correct: 'var(--green-10)',
   wrong: 'var(--red-10)',
-  hint: 'var(--accent-10)',
+  hint: 'var(--gray-11)',
   pending: 'var(--gray-8)',
 }
 
 /**
  * 单词打字练习：参考 typewords 的逐字母交互 —— 对=绿、错=红（保留显示）、未打=空槽，
  * 必须全对才能继续；退格可修正（已对的字母保持绿色）。
- * 键盘：Esc 显示答案（记为错题）、Tab 跳过、空格/Enter 立即推进；退格修正字母。
+ * 键盘：Alt+H 显示/隐藏本题首字母、Esc 显示答案（记为错题）、Tab 跳过、空格/Enter 立即推进；退格修正字母。
  */
 export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProps) {
   const [question, setQuestion] = React.useState<CurrentQuestion | null>(null)
   const [status, setStatus] = React.useState<Status>('typing')
   const [raw, setRaw] = React.useState('')
   const [peeked, setPeeked] = React.useState(false)
+  const [alwaysHint, setAlwaysHint] = React.useState(
+    () => session.kind === 'practice' && engine.showFirstLetter,
+  )
+  const [questionHint, setQuestionHint] = React.useState(false)
   const [favoriteVersion, setFavoriteVersion] = React.useState(0)
   const [prefs] = usePrefs()
+  const [settings, updateSettings] = useSettings()
   const speechProvider = useSpeechProvider()
   const canSpeak = speechProvider.status === 'available' && prefs?.practiceTts === true
 
@@ -74,7 +79,7 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     session.kind === 'practice' && session.options.questionMode === 'example' && word !== null
   const isListenMode =
     session.kind === 'practice' && session.options.questionMode === 'listen' && word !== null
-  const hintLen = engine.showFirstLetter && question ? 1 : 0
+  const showHint = (alwaysHint || questionHint) && question !== null
   const hint = word ? word.sense.zh || word.sense.en : ''
   /** 当前释义的词性：默写时作为提示和释义一起展示 */
   const pos = word?.sense.pos ?? null
@@ -118,25 +123,26 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     return word.english
   }, [word, isExampleMode, example])
 
-  // 格子状态在渲染期推导；raw 只存首字母提示位之后的真实输入
+  const hintIndices = React.useMemo(
+    () => (showHint && answer ? firstLetterIndices(answer) : new Set<number>()),
+    [showHint, answer],
+  )
+
+  // 格子状态在渲染期推导；首字母仅作幽灵提示，用户照常从首字母完整拼写
   const cells = React.useMemo<Cell[]>(() => {
     const out: Cell[] = []
     for (let i = 0; i < answer.length; i++) {
       const ch = answer[i]
-      if (i < hintLen) {
-        out.push({ ch, typed: ch, state: 'hint' })
-        continue
-      }
-      const t = raw[i - hintLen]
-      if (!t) out.push({ ch, typed: '', state: 'pending' })
+      const t = raw[i]
+      if (!t) out.push({ ch, typed: '', state: hintIndices.has(i) ? 'hint' : 'pending' })
       else out.push({ ch, typed: t, state: t.toLowerCase() === ch.toLowerCase() ? 'correct' : 'wrong' })
     }
     return out
-  }, [answer, raw, hintLen])
+  }, [answer, raw, hintIndices])
 
-  const complete = cells.length > 0 && cells.every((c) => c.state === 'correct' || c.state === 'hint')
+  const complete = cells.length > 0 && cells.every((c) => c.state === 'correct')
   const hasWrong = cells.some((c) => c.state === 'wrong')
-  const cursorIndex = Math.min(raw.length + hintLen, answer.length)
+  const cursorIndex = Math.min(raw.length, answer.length)
 
   const clearTimer = () => {
     if (timerRef.current) {
@@ -163,6 +169,7 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     setStatus('typing')
     setRaw('')
     setPeeked(false)
+    setQuestionHint(false)
   }, [engine, onFinish])
 
   React.useEffect(() => {
@@ -188,7 +195,7 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     engine.checkAnswer(answer, {
       expected: isExampleMode ? answer : undefined,
       markWrong: hadMistakeRef.current,
-      assisted: engine.showFirstLetter || peeked,
+      assisted: peeked,
     })
     goNext()
   }
@@ -203,12 +210,6 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     timerRef.current = setTimeout(commit, 420)
   }
 
-  /** 首字母已预填在格子里：用户照着整词打时把重复的第一下从输入串里去掉，保持与格子一一对应 */
-  function normalizeInput(value: string): string {
-    if (hintLen === 0 || raw.length > 0) return value
-    return value[0]?.toLowerCase() === answer[0]?.toLowerCase() ? value.slice(1) : value
-  }
-
   /**
    * 过滤输入串：丢弃超出答案长度的字符，以及答案该位置不是空格时的空格键
    * （避免顺手敲的空格变成「错误」，也让输入串与格子保持严格一一对应）
@@ -217,8 +218,8 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     let out = ''
     for (const ch of value) {
       if (ch === '\n' || ch === '\t') continue
-      if (out.length >= answer.length - hintLen) continue
-      if (ch === ' ' && answer[hintLen + out.length] !== ' ') continue
+      if (out.length >= answer.length) continue
+      if (ch === ' ' && answer[out.length] !== ' ') continue
       out += ch
     }
     return out
@@ -235,7 +236,7 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     // 在事件路径同步记错：同一批输入里打错又立刻退格时，渲染副作用观察不到错误格
     let anyWrong = false
     for (let i = 0; i < added.length; i++) {
-      if (added[i].toLowerCase() !== answer[hintLen + p + i]?.toLowerCase()) {
+      if (added[i].toLowerCase() !== answer[p + i]?.toLowerCase()) {
         anyWrong = true
         break
       }
@@ -244,18 +245,52 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     if (prefs?.keySound && added) anyWrong ? playWrong() : playKey()
   }
 
+  /** 打开首字母提示时，若某个首字母格正被误输字符盖住，回退到该格以便立刻看到提示（已记录的错误保留）。 */
+  function revealCoveredHint() {
+    if (status !== 'typing' || !answer || !raw) return
+    for (const idx of firstLetterIndices(answer)) {
+      if (idx < raw.length && raw[idx].toLowerCase() !== answer[idx].toLowerCase()) {
+        setRaw(raw.slice(0, idx))
+        return
+      }
+    }
+  }
+
+  function toggleAlwaysHint(next: boolean) {
+    if (session.kind !== 'practice') return
+    setAlwaysHint(next)
+    engine.showFirstLetter = next
+    if (settings) updateSettings({ ...settings, showFirstLetter: next })
+    if (next) revealCoveredHint()
+    inputRef.current?.focus()
+  }
+
+  function toggleQuestionHint() {
+    if (!question || alwaysHint || (status !== 'typing' && status !== 'complete')) return
+    const next = !questionHint
+    setQuestionHint(next)
+    if (next) revealCoveredHint()
+    inputRef.current?.focus()
+  }
+
   /** Esc 显示答案（看过答案记为错题），再按一次收起 */
   function togglePeek() {
     if (!question || (status !== 'typing' && status !== 'complete')) return
     const next = !peeked
     setPeeked(next)
     if (next) hadMistakeRef.current = true
+    inputRef.current?.focus()
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'Escape') {
       e.preventDefault()
       togglePeek()
+      return
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyH' || e.key.toLowerCase() === 'h')) {
+      e.preventDefault()
+      toggleQuestionHint()
       return
     }
     // Tab 跳过当前词；Shift+Tab 保留给浏览器 / 读屏软件切换焦点
@@ -359,16 +394,37 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
               )}
             </div>
 
-            {word && <Button variant="soft" color={isFavorite ? 'amber' : 'gray'}
-              aria-pressed={isFavorite}
-              onClick={() => {
-                if (isFavorite) engine.toggleFavorite(word)
-                else engine.focusWord(word)
-                setFavoriteVersion(favoriteVersion + 1)
-                inputRef.current?.focus()
-              }}>
-              <Star size={15} />{isFavorite ? '已重点关注' : '重点关注'}
-            </Button>}
+            <div className="practice-toolbar">
+              {word && (
+                <Button
+                  size="2"
+                  variant="soft"
+                  color={isFavorite ? 'amber' : 'gray'}
+                  aria-pressed={isFavorite}
+                  onClick={() => {
+                    if (isFavorite) engine.toggleFavorite(word)
+                    else engine.focusWord(word)
+                    setFavoriteVersion(favoriteVersion + 1)
+                    inputRef.current?.focus()
+                  }}
+                >
+                  <Star size={15} />
+                  {isFavorite ? '已重点关注' : '重点关注'}
+                </Button>
+              )}
+              {session.kind === 'practice' && (
+                <label className="practice-hint-toggle" htmlFor="practice-always-first-letter">
+                  <Text as="span" size="2" color="gray">常显首字母</Text>
+                  <Switch
+                    id="practice-always-first-letter"
+                    size="2"
+                    checked={alwaysHint}
+                    onCheckedChange={toggleAlwaysHint}
+                    aria-label="常显首字母"
+                  />
+                </label>
+              )}
+            </div>
 
             {/* 打字区 */}
             <div
@@ -382,12 +438,12 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
                 value={raw}
                 onChange={(e) => {
                   if (status !== 'typing') return
-                  const next = acceptInput(normalizeInput(e.target.value))
+                  const next = acceptInput(e.target.value)
                   if (next === raw) return
                   applyDiff(raw, next)
                   setRaw(next)
-                  if (answer.length > 0 && next.length === answer.length - hintLen &&
-                      next.toLowerCase() === answer.slice(hintLen).toLowerCase()) {
+                  if (answer.length > 0 && next.length === answer.length &&
+                      next.toLowerCase() === answer.toLowerCase()) {
                     onTypingDone()
                   }
                 }}
@@ -431,6 +487,18 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
                   <Button size="3" variant="soft" color="gray" onClick={skip}>
                     <SkipForward size={16} />
                     跳过
+                  </Button>
+                  <Button
+                    size="3"
+                    variant="soft"
+                    color={questionHint && !alwaysHint ? undefined : 'gray'}
+                    aria-pressed={showHint}
+                    aria-label={alwaysHint ? '已常显首字母' : questionHint ? '隐藏本题首字母' : '显示本题首字母'}
+                    disabled={alwaysHint}
+                    onClick={toggleQuestionHint}
+                  >
+                    <Lightbulb size={16} />
+                    {alwaysHint ? '已常显' : '首字母'}
                   </Button>
                   <Button
                     size="3"
@@ -504,18 +572,23 @@ function blankRange(example: Example, index: number): [number, number] {
 
 function Blank({ example, index, cells }: { example: Example; index: number; cells: Cell[] }) {
   const [from, to] = blankRange(example, index)
+  const slice = cells.slice(from, to)
+  const lastVisible = slice.reduce((last, c, k) => (c.state !== 'pending' ? k : last), -1)
   return (
     <span
       className="mx-1 inline-flex min-w-16 max-w-full flex-wrap items-end justify-center border-b-2 border-dashed px-2 font-semibold"
       style={{ borderColor: 'var(--accent-9)' }}
     >
-      {cells.slice(from, to).map((c, k) =>
-        c.state === 'pending' ? null : (
+      {slice.map((c, k) => {
+        if (c.state === 'pending') {
+          return c.ch === ' ' && k < lastVisible ? <span key={k}>{'\u00a0'}</span> : null
+        }
+        return (
           <span key={k} style={{ color: CELL_COLOR[c.state] }}>
             {c.state === 'wrong' ? c.typed : c.ch}
           </span>
         )
-      )}
+      })}
     </span>
   )
 }
@@ -543,12 +616,20 @@ function AnswerCells({ cells, cursor }: { cells: Cell[]; cursor: number }) {
             const isCursor = i === cursor
             const isSpace = c.ch === ' '
             const shown = c.state === 'wrong' ? c.typed : c.ch
+            const borderColor =
+              c.state === 'correct' || c.state === 'wrong'
+                ? CELL_COLOR[c.state]
+                : isCursor
+                  ? 'var(--accent-9)'
+                  : c.state === 'hint'
+                    ? 'var(--gray-7)'
+                    : 'var(--gray-6)'
             return (
               <span
                 key={i}
                 className={`relative inline-flex justify-center border-b-2 ${isSpace ? 'w-[0.55em]' : 'w-[0.72em]'}`}
                 style={{
-                  borderColor: c.state === 'pending' ? 'var(--gray-6)' : CELL_COLOR[c.state],
+                  borderColor,
                   paddingBottom: '0.06em',
                 }}
               >
@@ -560,7 +641,7 @@ function AnswerCells({ cells, cursor }: { cells: Cell[]; cursor: number }) {
                 >
                   {isSpace ? '\u00a0' : shown}
                 </span>
-                {isCursor && <Cursor />}
+                {isCursor && <Cursor align={c.state === 'hint' ? 'start' : 'center'} />}
               </span>
             )
           })}
@@ -570,11 +651,11 @@ function AnswerCells({ cells, cursor }: { cells: Cell[]; cursor: number }) {
   )
 }
 
-function Cursor() {
+function Cursor({ align = 'center' }: { align?: 'start' | 'center' }) {
   return (
     <span
       aria-hidden
-      className="u-blink absolute left-1/2 top-1/2 h-[1.1em] w-[2px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+      className={`u-blink absolute top-1/2 h-[1.1em] w-[2px] -translate-y-1/2 rounded-full ${align === 'start' ? 'left-0' : 'left-1/2 -translate-x-1/2'}`}
       style={{ backgroundColor: 'var(--accent-9)' }}
     />
   )

@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import {
   buildCards,
   extractBlanks,
+  firstLetterIndices,
   type WordEntry,
 } from '../lib/model'
 
@@ -50,4 +51,14 @@ test('extractBlanks 按出现顺序取 [[..]] 内的词', () => {
     'clever',
   ])
   assert.deepEqual(extractBlanks('没有标记的例句'), [])
+})
+
+test('firstLetterIndices 标出每个词首个字母，跳过词首标点与纯符号段', () => {
+  assert.deepEqual([...firstLetterIndices('apple')], [0])
+  assert.deepEqual([...firstLetterIndices('come to terms with')], [0, 5, 8, 14])
+  assert.deepEqual([...firstLetterIndices('(just) in case')], [1, 7, 10])
+  assert.deepEqual([...firstLetterIndices('roll / trip off the tongue')], [0, 7, 12, 16, 20])
+  assert.deepEqual([...firstLetterIndices('bring ······ to life')], [0, 13, 16])
+  assert.deepEqual([...firstLetterIndices('Cévennes')], [0])
+  assert.deepEqual([...firstLetterIndices('')], [])
 })

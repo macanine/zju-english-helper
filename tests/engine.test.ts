@@ -102,6 +102,20 @@ test('打字过程出错（markWrong）即使最终答对也进错题本', () =>
   assert.equal(engine.stats().firstTryCorrect, 0)
 })
 
+test('开启显示首字母作为考试选项：无错拼完计首次正确且不进复习本，打错或看答案才记错', () => {
+  const engine = new GameEngine()
+  engine.startSession([apple, phrase, banana], options({ showFirstLetter: true }), 'k')
+  assert.equal(engine.checkAnswer('apple'), true)
+  assert.equal(engine.wrongCount, 0)
+  assert.equal(engine.stats().firstTryCorrect, 1)
+  assert.equal(engine.reviewItems.length, 0)
+
+  assert.equal(engine.checkAnswer('look after', { markWrong: true }), true)
+  assert.equal(engine.checkAnswer('banana', { assisted: true }), true)
+  assert.equal(engine.wrongCount, 2)
+  assert.equal(engine.stats().firstTryCorrect, 1)
+})
+
 test('例句模式按句中变形词判分', () => {
   const engine = new GameEngine()
   engine.startSession([phrase], options({ questionMode: 'example' }), 'k')

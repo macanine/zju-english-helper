@@ -85,3 +85,23 @@ export function extractBlanks(sentence: string): string[] {
 export function hasUsableExamples(card: SenseCard): boolean {
   return card.sense.examples.some((e) => e.includes('[['))
 }
+
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u
+
+/** 返回答案中每个词首个字母/数字的下标（按空格分词，跳过词首括号等标点，纯符号段不标）。 */
+export function firstLetterIndices(text: string): Set<number> {
+  const indices = new Set<number>()
+  let needFirst = true
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === ' ') {
+      needFirst = true
+      continue
+    }
+    if (needFirst && WORD_CHAR_RE.test(ch)) {
+      indices.add(i)
+      needFirst = false
+    }
+  }
+  return indices
+}
