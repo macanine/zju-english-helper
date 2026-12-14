@@ -5,7 +5,7 @@ import { Box, Card, Flex, Table, Text } from '@radix-ui/themes'
 import { CardSkeleton } from '@/components/card-skeleton'
 import { PrefsError } from '@/components/prefs-error'
 import { usePrefs } from '@/lib/hooks'
-import { extractBlanks, type WordEntry } from '@/lib/model'
+import type { WordEntry } from '@/lib/model'
 import { speak } from '@/lib/speech'
 import type { EnMode, ExampleMode } from '@/lib/storage'
 
@@ -142,8 +142,8 @@ const WordRow = React.memo(function WordRow({ word, mode, exampleMode, desktop, 
   const toggle = React.useCallback(() => setOpen((value) => !value), [])
   const collapsible = (mode === 'collapsible' && hasEnglish(word)) ||
     (exampleMode === 'collapsible' && hasExamples(word))
-  const actions = renderActions?.(word)
-  const meta = renderMeta?.(word)
+  const actions = React.useMemo(() => renderActions?.(word), [renderActions, word])
+  const meta = React.useMemo(() => renderMeta?.(word), [renderMeta, word])
   const meanings = <Meanings word={word} mode={mode} exampleMode={exampleMode}
     open={open} collapsible={collapsible} onToggle={toggle} />
 
@@ -236,22 +236,23 @@ const Meanings = React.memo(function Meanings({
   const showEn = mode === 'always' || (mode === 'collapsible' && open)
   const showExamples = exampleMode === 'always' || (exampleMode === 'collapsible' && open)
 
-  // 词库的例句挂在**词条**上（同一词的各释义共享同一批句子）：
-  // 共享时只在最后一条释义下面印一次 —— 既不会每条释义重复同一批句子，
-  // 也不会让最后一条释义看起来「没有例句」；例句各不相同（手改数据）时才各归各的释义。
-  const lastIndex = word.senses.length - 1
-  const sharedExamples =
-    word.senses.length > 1 &&
-    word.senses.every(
-      (sense) => sense.examples.join('\u0000') === word.senses[0].examples.join('\u0000')
-    )
-  const shownExamples = new Set<string>()
-  const senseExamples = word.senses.map((sense, index) => {
-    if (sharedExamples) return index === lastIndex ? sense.examples : []
-    const fresh = sense.examples.filter((sentence) => !shownExamples.has(sentence))
-    fresh.forEach((sentence) => shownExamples.add(sentence))
-    return fresh
-  })
+  const senseExamples = React.useMemo(() => {
+    // 词库的例句挂在**词条**上（同一词的各释义共享同一批句子）：
+    // 共享时只在最后一条释义下面印一次 —— 既不会每条释义重复同一批句子，
+    // 也不会让最后一条释义看起来「没有例句」；例句各不相同（手改数据）时才各归各的释义。
+    const lastIndex = word.senses.length - 1
+    const firstKey = word.senses[0]?.examples.join('\u0000') ?? ''
+    const sharedExamples =
+      word.senses.length > 1 &&
+      word.senses.every((sense) => sense.examples.join('\u0000') === firstKey)
+    const shownExamples = new Set<string>()
+    return word.senses.map((sense, index) => {
+      if (sharedExamples) return index === lastIndex ? sense.examples : []
+      const fresh = sense.examples.filter((sentence) => !shownExamples.has(sentence))
+      fresh.forEach((sentence) => shownExamples.add(sentence))
+      return fresh
+    })
+  }, [word])
 
   const body = (
     <Flex direction="column" gap="3">
@@ -319,9 +320,20 @@ function SenseExamples({ examples }: { examples: string[] }) {
 }
 
 /** 例句一行：斜体 + 稍浅的灰，和正体的英文解释区分开；[[..]] 挖空处显示句中实际出现的变形词并着色 */
-function ExampleLine({ sentence }: { sentence: string }) {
-  const parts = sentence.split(/\[\[.*?\]\]/)
-  const blanks = extractBlanks(sentence)
+const ExampleLine = React.memo(function ExampleLine({ sentence }: { sentence: string }) {
+  const segments = React.useMemo(() => {
+    const out: { text: string; blank: boolean }[] = []
+    let last = 0
+    for (const match of sentence.matchAll(/\[\[(.*?)\]\]/g)) {
+      const start = match.index ?? 0
+      if (start > last) out.push({ text: sentence.slice(last, start), blank: false })
+      out.push({ text: match[1], blank: true })
+      last = start + match[0].length
+    }
+    if (last < sentence.length) out.push({ text: sentence.slice(last), blank: false })
+    return out
+  }, [sentence])
+
   return (
     <Text
       as="div"
@@ -329,16 +341,15 @@ function ExampleLine({ sentence }: { sentence: string }) {
       className="serif-en break-words"
       style={{ lineHeight: 1.75, fontStyle: 'italic', color: 'var(--gray-11)' }}
     >
-      {parts.map((part, i) => (
-        <React.Fragment key={i}>
-          <span>{part}</span>
-          {i < blanks.length && (
-            <span className="not-italic font-medium" style={{ color: 'var(--accent-11)' }}>
-              {blanks[i]}
-            </span>
-          )}
-        </React.Fragment>
+      {segments.map((seg, i) => (
+        seg.blank ? (
+          <span key={i} className="not-italic font-medium" style={{ color: 'var(--accent-11)' }}>
+            {seg.text}
+          </span>
+        ) : (
+          <span key={i}>{seg.text}</span>
+        )
       ))}
     </Text>
   )
-}
+})

@@ -56,7 +56,6 @@ const CELL_COLOR: Record<CellState, string> = {
 export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProps) {
   const [question, setQuestion] = React.useState<CurrentQuestion | null>(null)
   const [status, setStatus] = React.useState<Status>('typing')
-  const [typed, setTyped] = React.useState<string[]>([])
   const [raw, setRaw] = React.useState('')
   const [peeked, setPeeked] = React.useState(false)
   const [favoriteVersion, setFavoriteVersion] = React.useState(0)
@@ -119,19 +118,25 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     return word.english
   }, [word, isExampleMode, example])
 
-  // 格子状态在渲染期推导；typed 只存首字母提示位之后的真实输入
+  // 格子状态在渲染期推导；raw 只存首字母提示位之后的真实输入
   const cells = React.useMemo<Cell[]>(() => {
-    return answer.split('').map((ch, i) => {
-      if (i < hintLen) return { ch, typed: ch, state: 'hint' }
-      const t = typed[i - hintLen]
-      if (!t) return { ch, typed: '', state: 'pending' }
-      return { ch, typed: t, state: t.toLowerCase() === ch.toLowerCase() ? 'correct' : 'wrong' }
-    })
-  }, [answer, typed, hintLen])
+    const out: Cell[] = []
+    for (let i = 0; i < answer.length; i++) {
+      const ch = answer[i]
+      if (i < hintLen) {
+        out.push({ ch, typed: ch, state: 'hint' })
+        continue
+      }
+      const t = raw[i - hintLen]
+      if (!t) out.push({ ch, typed: '', state: 'pending' })
+      else out.push({ ch, typed: t, state: t.toLowerCase() === ch.toLowerCase() ? 'correct' : 'wrong' })
+    }
+    return out
+  }, [answer, raw, hintLen])
 
   const complete = cells.length > 0 && cells.every((c) => c.state === 'correct' || c.state === 'hint')
   const hasWrong = cells.some((c) => c.state === 'wrong')
-  const cursorIndex = Math.min(typed.length + hintLen, answer.length)
+  const cursorIndex = Math.min(raw.length + hintLen, answer.length)
 
   const clearTimer = () => {
     if (timerRef.current) {
@@ -156,7 +161,6 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     const [index, total] = engine.progress()
     setQuestion({ word: next.word, key: next.word.english, no: index + 1, total })
     setStatus('typing')
-    setTyped([])
     setRaw('')
     setPeeked(false)
   }, [engine, onFinish])
@@ -199,14 +203,9 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     timerRef.current = setTimeout(commit, 420)
   }
 
-  function typeChar(ch: string) {
-    if (status !== 'typing') return
-    setTyped((prev) => (prev.length >= answer.length - hintLen ? prev : [...prev, ch]))
-  }
-
   /** 首字母已预填在格子里：用户照着整词打时把重复的第一下从输入串里去掉，保持与格子一一对应 */
   function normalizeInput(value: string): string {
-    if (hintLen === 0 || typed.length > 0) return value
+    if (hintLen === 0 || raw.length > 0) return value
     return value[0]?.toLowerCase() === answer[0]?.toLowerCase() ? value.slice(1) : value
   }
 
@@ -225,12 +224,7 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     return out
   }
 
-  function backspace() {
-    if (status !== 'typing') return
-    setTyped((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev))
-  }
-
-  /** 由隐藏输入框的新旧值差异驱动格子：退格、整段删除、粘贴都能正确落到格子上 */
+  /** 由隐藏输入框的新旧值差异触发音效与同步记错 */
   function applyDiff(oldVal: string, newVal: string) {
     if (newVal === oldVal) return
     let p = 0
@@ -239,13 +233,15 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
     // 音效只在输入事件里响（一次输入最多一响），不放渲染副作用
     const added = newVal.slice(p)
     // 在事件路径同步记错：同一批输入里打错又立刻退格时，渲染副作用观察不到错误格
-    const anyWrong = [...added].some(
-      (ch, i) => ch.toLowerCase() !== answer[hintLen + p + i]?.toLowerCase()
-    )
+    let anyWrong = false
+    for (let i = 0; i < added.length; i++) {
+      if (added[i].toLowerCase() !== answer[hintLen + p + i]?.toLowerCase()) {
+        anyWrong = true
+        break
+      }
+    }
     if (anyWrong && status === 'typing') hadMistakeRef.current = true
     if (prefs?.keySound && added) anyWrong ? playWrong() : playKey()
-    for (let i = 0; i < oldVal.length - p; i++) backspace()
-    for (const ch of added) typeChar(ch)
   }
 
   /** Esc 显示答案（看过答案记为错题），再按一次收起 */
@@ -295,6 +291,7 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
   }, [hasWrong])
 
   const progressValue = question ? Math.round((question.no / question.total) * 100) : 0
+  const isFavorite = word ? engine.reviewItem(word.english)?.favoriteAt != null : false
 
   return (
     <Container size="3" px="4" pt="2" pb="7" className="anim-in-up">
@@ -362,15 +359,15 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
               )}
             </div>
 
-            {word && <Button variant="soft" color={engine.reviewItem(word.english)?.favoriteAt != null ? 'amber' : 'gray'}
-              aria-pressed={engine.reviewItem(word.english)?.favoriteAt != null}
+            {word && <Button variant="soft" color={isFavorite ? 'amber' : 'gray'}
+              aria-pressed={isFavorite}
               onClick={() => {
-                if (engine.reviewItem(word.english)?.favoriteAt != null) engine.toggleFavorite(word)
+                if (isFavorite) engine.toggleFavorite(word)
                 else engine.focusWord(word)
                 setFavoriteVersion(favoriteVersion + 1)
                 inputRef.current?.focus()
               }}>
-              <Star size={15} />{engine.reviewItem(word.english)?.favoriteAt != null ? '已重点关注' : '重点关注'}
+              <Star size={15} />{isFavorite ? '已重点关注' : '重点关注'}
             </Button>}
 
             {/* 打字区 */}
@@ -384,9 +381,15 @@ export function TypingArea({ engine, session, onExit, onFinish }: TypingAreaProp
                 ref={inputRef}
                 value={raw}
                 onChange={(e) => {
+                  if (status !== 'typing') return
                   const next = acceptInput(normalizeInput(e.target.value))
+                  if (next === raw) return
                   applyDiff(raw, next)
                   setRaw(next)
+                  if (answer.length > 0 && next.length === answer.length - hintLen &&
+                      next.toLowerCase() === answer.slice(hintLen).toLowerCase()) {
+                    onTypingDone()
+                  }
                 }}
                 onKeyDown={onKeyDown}
                 readOnly={status !== 'typing'}

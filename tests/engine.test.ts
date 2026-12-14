@@ -183,3 +183,27 @@ test('已掌握的词不进练习与复习，可取消掌握', () => {
   assert.ok(engine.wrongWords.some((w) => w.english === 'apple'))
   assert.equal(engine.startSession([apple], options(), 'k'), 1)
 })
+
+test('批量加入复习与收藏只触发一次通知并保持切片引用稳定', () => {
+  const engine = new GameEngine()
+  let notifications = 0
+  engine.onChange(() => { notifications++ })
+
+  const itemsBefore = engine.reviewItems
+  const statsBefore = engine.allWordStats()
+  const daysBefore = engine.dayStats()
+
+  engine.addManyToReview([{ word: appleWord }, { word: bananaWord }], true)
+  assert.equal(notifications, 1)
+  assert.equal(engine.reviewItems.length, 2)
+  assert.notEqual(engine.reviewItems, itemsBefore)
+  assert.equal(engine.allWordStats(), statsBefore)
+  assert.equal(engine.dayStats(), daysBefore)
+
+  const itemsAfterAdd = engine.reviewItems
+  engine.favoriteWords([appleWord, bananaWord, phraseWord])
+  assert.equal(notifications, 2)
+  assert.equal(engine.reviewItems.length, 3)
+  assert.notEqual(engine.reviewItems, itemsAfterAdd)
+  assert.ok(engine.reviewItem('look after')?.favoriteAt != null)
+})

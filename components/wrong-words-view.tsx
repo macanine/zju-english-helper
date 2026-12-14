@@ -7,7 +7,7 @@ import { AlertDialog, Badge, Button, Checkbox, Container, Dialog, DropdownMenu, 
   SegmentedControl, Select, Text, TextArea, TextField } from '@radix-ui/themes'
 import { SectionCard } from '@/components/section-card'
 import { CardSkeleton } from '@/components/card-skeleton'
-import { WordDisplay } from '@/components/word-table'
+import { WordDisplay, type WordSection } from '@/components/word-table'
 import { ReviewWordActions } from '@/components/review-word-actions'
 import { useBooks, useReviewNotebook, useWordStats } from '@/lib/hooks'
 import { loadWordsWithOrigins, unitLabel } from '@/lib/data'
@@ -64,50 +64,107 @@ export function WrongWordsView() {
     window.addEventListener('focus', sync)
     return () => { clearInterval(timer); window.removeEventListener('focus', sync) }
   }, [])
-  const due = items.filter(item => isDue(item, now))
-  const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0)
-  const overdue = due.filter(item => item.schedule!.dueAt < todayStart.getTime()).length
-  const nextDue = items.filter(item => item.schedule?.status === 'active' && item.schedule.dueAt > now)
-    .sort((a, b) => a.schedule!.dueAt - b.schedule!.dueAt)[0]
-  const filtered = React.useMemo(() => items.filter(item => {
-    if (tab === 'due' && !isDue(item, now)) return false
-    if ((tab === 'favorites' || favoriteOnly) && item.favoriteAt === null) return false
-    if (wrongOnly && item.firstWrongAt === null) return false
-    if (manualOnly && item.manuallyAddedAt === null) return false
-    if (status !== 'all' && (status === 'none' ? item.schedule !== null : item.schedule?.status !== status)) return false
-    if (book !== 'all' && !item.origins.some(o => o.bookId === book && (unit === 'all' || o.unitId === unit))) return false
-    const text = `${item.word.english} ${item.word.senses.map(s => `${s.zh} ${s.en}`).join(' ')} ${item.note}`.toLowerCase()
-    return text.includes(deferredSearch.trim().toLowerCase())
-  }).sort((a, b) => tab === 'due' ? a.schedule!.dueAt - b.schedule!.dueAt ||
-    (stats[b.word.english]?.wrongs ?? 0) - (stats[a.word.english]?.wrongs ?? 0) :
-    tab === 'favorites' ? (b.favoriteAt ?? 0) - (a.favoriteAt ?? 0) : b.addedAt - a.addedAt),
-  [items, tab, now, favoriteOnly, wrongOnly, manualOnly, status, book, unit, deferredSearch, stats])
+  const { dueCount, overdue, nextDue, favoritesCount } = React.useMemo(() => {
+    const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0)
+    const todayMs = todayStart.getTime()
+    let due = 0
+    let overdueCount = 0
+    let favorites = 0
+    let earliest: ReviewItem | undefined
+    for (const item of items) {
+      if (item.favoriteAt !== null) favorites++
+      if (isDue(item, now)) {
+        due++
+        if (item.schedule!.dueAt < todayMs) overdueCount++
+      } else if (item.schedule?.status === 'active' && item.schedule.dueAt > now) {
+        if (!earliest || item.schedule.dueAt < earliest.schedule!.dueAt) earliest = item
+      }
+    }
+    return { dueCount: due, overdue: overdueCount, nextDue: earliest, favoritesCount: favorites }
+  }, [items, now])
+
+  const searchIndex = React.useMemo(() => new Map(
+    items.map(item => [
+      item.word.english,
+      `${item.word.english} ${item.word.senses.map(s => `${s.zh} ${s.en}`).join(' ')} ${item.note}`.toLowerCase(),
+    ]),
+  ), [items])
+
+  const dueFilterNow = tab === 'due' ? now : 0
+  const filtered = React.useMemo(() => {
+    const query = deferredSearch.trim().toLowerCase()
+    return items.filter(item => {
+      if (tab === 'due' && !isDue(item, dueFilterNow)) return false
+      if ((tab === 'favorites' || favoriteOnly) && item.favoriteAt === null) return false
+      if (wrongOnly && item.firstWrongAt === null) return false
+      if (manualOnly && item.manuallyAddedAt === null) return false
+      if (status !== 'all' && (status === 'none' ? item.schedule !== null : item.schedule?.status !== status)) return false
+      if (book !== 'all' && !item.origins.some(o => o.bookId === book && (unit === 'all' || o.unitId === unit))) return false
+      if (!query) return true
+      return (searchIndex.get(item.word.english) ?? '').includes(query)
+    }).sort((a, b) => tab === 'due' ? a.schedule!.dueAt - b.schedule!.dueAt ||
+      (stats[b.word.english]?.wrongs ?? 0) - (stats[a.word.english]?.wrongs ?? 0) :
+      tab === 'favorites' ? (b.favoriteAt ?? 0) - (a.favoriteAt ?? 0) : b.addedAt - a.addedAt)
+  }, [items, tab, dueFilterNow, favoriteOnly, wrongOnly, manualOnly, status, book, unit, deferredSearch, searchIndex, stats])
+
   React.useEffect(() => setPage(0), [tab, deferredSearch, status, wrongOnly, manualOnly, favoriteOnly, book, unit])
   const pages = Math.ceil(filtered.length / PAGE_SIZE)
   const currentPage = Math.min(page, Math.max(0, pages - 1))
   React.useEffect(() => setPage(currentPage), [currentPage])
-  const visible = filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
+  const visible = React.useMemo(
+    () => filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE),
+    [filtered, currentPage],
+  )
+  const sections = React.useMemo<WordSection[]>(
+    () => [{ key: `${tab}-${currentPage}`, words: visible.map(item => item.word) }],
+    [tab, currentPage, visible],
+  )
   const byWord = React.useMemo(() => new Map(items.map(item => [item.word.english, item])), [items])
   const selectedDetail = detail ? byWord.get(detail) : undefined
+
+  const renderMeta = React.useCallback((word: WordEntry) => {
+    const item = byWord.get(word.english)
+    if (!item) return null
+    return <Flex gap="1" wrap="wrap"><Badge color={isDue(item, now) ? 'orange' : 'gray'}>{dueLabel(item, now)}</Badge>
+      {item.schedule && <Badge color="gray">阶段 {item.schedule.stage}/6</Badge>}
+      {(stats[word.english]?.wrongs ?? 0) > 0 && <Badge color="red">错 {stats[word.english].wrongs} 次</Badge>}
+    </Flex>
+  }, [byWord, stats, now])
+
+  const renderActions = React.useCallback((word: WordEntry) => {
+    const item = byWord.get(word.english)
+    if (!engine || !item) return null
+    return <Flex gap="2" wrap="wrap">
+      <ReviewWordActions engine={engine} word={word} favorite={item.favoriteAt != null}
+        inPlan={item.schedule !== null} origins={item.origins} />
+      {item.schedule && <Button size="2" variant="soft" color="gray" onClick={() => item.schedule?.status === 'consolidated' ? engine.restartReview(word) : engine.pauseReview(word.english)}>
+        {item.schedule.status === 'consolidated' ? '重新学习' : item.schedule.status === 'paused' ? '恢复' : '暂停'}</Button>}
+      <DropdownMenu.Root><DropdownMenu.Trigger><Button size="2" variant="soft" color="gray" aria-label={`更多操作 ${word.english}`}><MoreHorizontal size={16} /></Button></DropdownMenu.Trigger>
+        <DropdownMenu.Content><DropdownMenu.Item onSelect={() => setDetail(word.english)}>笔记与历史</DropdownMenu.Item>
+          <DropdownMenu.Item onSelect={() => engine.restartReview(word)}>重新学习</DropdownMenu.Item>
+          <DropdownMenu.Item color="red" onSelect={() => setRemove(word.english)}>从复习本移除</DropdownMenu.Item>
+        </DropdownMenu.Content></DropdownMenu.Root>
+    </Flex>
+  }, [byWord, engine])
 
   if (!engine) return <Container size="3" px="4" py="6"><CardSkeleton /></Container>
   return <Container size="3" px="4" py="6"><Flex direction="column" gap="4">
     <SectionCard icon={<NotebookText size={16} />} title="复习本">
       <Flex align="center" justify="between" gap="3" wrap="wrap">
         <Flex direction="column" gap="1">
-          <Text size="5" weight="bold">待复习 {due.length} 词</Text>
-          <Text size="2" color="gray">{overdue > 0 ? `其中逾期 ${overdue} 词` : '每轮最多 20 词'}{nextDue && due.length === 0 ? ` · 下次：${dueLabel(nextDue, now)}` : ''}</Text>
+          <Text size="5" weight="bold">待复习 {dueCount} 词</Text>
+          <Text size="2" color="gray">{overdue > 0 ? `其中逾期 ${overdue} 词` : '每轮最多 20 词'}{nextDue && dueCount === 0 ? ` · 下次：${dueLabel(nextDue, now)}` : ''}</Text>
         </Flex>
         <Button variant="soft" onClick={() => setAddOpen(true)}><Plus size={16} />添加重点</Button>
       </Flex>
-      <Button size="3" disabled={due.length === 0} onClick={() => router.push('/practice?review=1')}>
+      <Button size="3" disabled={dueCount === 0} onClick={() => router.push('/practice?review=1')}>
         <NotebookText size={16} />开始今日复习
       </Button>
       <SegmentedControl.Root size="3" value={tab} aria-label="复习本视图" className="w-full"
         onValueChange={value => setTab(value as Tab)}>
         <SegmentedControl.Item value="due">今日</SegmentedControl.Item>
         <SegmentedControl.Item value="all">全部 {items.length}</SegmentedControl.Item>
-        <SegmentedControl.Item value="favorites">收藏 {items.filter(i => i.favoriteAt !== null).length}</SegmentedControl.Item>
+        <SegmentedControl.Item value="favorites">收藏 {favoritesCount}</SegmentedControl.Item>
       </SegmentedControl.Root>
       <TextField.Root size="3" value={search} onChange={e => setSearch(e.target.value)} aria-label="搜索复习本" placeholder="搜索单词、释义或笔记">
         <TextField.Slot><Search size={16} /></TextField.Slot>
@@ -139,34 +196,13 @@ export function WrongWordsView() {
       {filtered.length > 0 && tab !== 'due' && <Button variant="soft" color="gray" onClick={() => router.push(`/practice?${encodeSession({ kind: 'review', scope: 'extra', words: visible.slice(0, 20).map(i => i.word.english) })}`)}>额外练习当前页（最多 20 词）</Button>}
     </SectionCard>
     {filtered.length === 0 ? <Flex direction="column" align="center" gap="3" py="6">
-      <Text align="center" color="gray">{items.length === 0 ? '从词库收藏或添加重点，开始建立复习本。' : tab === 'due' && due.length === 0 ? '当前没有到期任务。' : '没有符合筛选的词。'}</Text>
+      <Text align="center" color="gray">{items.length === 0 ? '从词库收藏或添加重点，开始建立复习本。' : tab === 'due' && dueCount === 0 ? '当前没有到期任务。' : '没有符合筛选的词。'}</Text>
       {items.length > 0 && (activeFilters.length > 0 || search.trim()) ?
         <Button variant="soft" color="gray" onClick={() => { clearFilters(); setSearch('') }}>清除筛选</Button> :
-        items.length > 0 && tab === 'due' && due.length === 0 &&
+        items.length > 0 && tab === 'due' && dueCount === 0 &&
           <Button variant="soft" onClick={() => setTab('all')}>查看全部词条</Button>}
     </Flex> : <>
-      <WordDisplay sections={[{ key: `${tab}-${currentPage}`, words: visible.map(item => item.word) }]}
-        renderMeta={word => {
-          const item = byWord.get(word.english)!
-          return <Flex gap="1" wrap="wrap"><Badge color={isDue(item, now) ? 'orange' : 'gray'}>{dueLabel(item, now)}</Badge>
-            {item.schedule && <Badge color="gray">阶段 {item.schedule.stage}/6</Badge>}
-            {(stats[word.english]?.wrongs ?? 0) > 0 && <Badge color="red">错 {stats[word.english].wrongs} 次</Badge>}
-          </Flex>
-        }}
-        renderActions={word => {
-          const item = byWord.get(word.english)!
-          return <Flex gap="2" wrap="wrap">
-            <ReviewWordActions engine={engine} word={word} favorite={item.favoriteAt != null}
-              inPlan={item.schedule !== null} origins={item.origins} />
-            {item.schedule && <Button size="2" variant="soft" color="gray" onClick={() => item.schedule?.status === 'consolidated' ? engine.restartReview(word) : engine.pauseReview(word.english)}>
-              {item.schedule.status === 'consolidated' ? '重新学习' : item.schedule.status === 'paused' ? '恢复' : '暂停'}</Button>}
-            <DropdownMenu.Root><DropdownMenu.Trigger><Button size="2" variant="soft" color="gray" aria-label={`更多操作 ${word.english}`}><MoreHorizontal size={16} /></Button></DropdownMenu.Trigger>
-              <DropdownMenu.Content><DropdownMenu.Item onSelect={() => setDetail(word.english)}>笔记与历史</DropdownMenu.Item>
-                <DropdownMenu.Item onSelect={() => engine.restartReview(word)}>重新学习</DropdownMenu.Item>
-                <DropdownMenu.Item color="red" onSelect={() => setRemove(word.english)}>从复习本移除</DropdownMenu.Item>
-              </DropdownMenu.Content></DropdownMenu.Root>
-          </Flex>
-        }} />
+      <WordDisplay sections={sections} renderMeta={renderMeta} renderActions={renderActions} />
       {pages > 1 && <Flex justify="center" align="center" gap="3">
         <Button variant="soft" color="gray" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</Button>
         <Text size="2" aria-live="polite">{currentPage + 1} / {pages}</Text>
@@ -230,12 +266,19 @@ const AddWordsDialog = React.memo(function AddWordsDialog({ open, onOpenChange, 
       .catch(cause => { if (!cancelled) setError(String(cause)) })
     return () => { cancelled = true }
   }, [open, books, activeBook, unit])
+  const wordSearchIndex = React.useMemo(() => {
+    if (!data) return new Map<string, string>()
+    return new Map(data.words.map(w => [
+      w.english,
+      `${w.english} ${w.senses.map(s => s.zh).join(' ')}`.toLowerCase(),
+    ]))
+  }, [data])
   const matches = React.useMemo(() => {
     if (!open || !data) return []
     const query = deferredSearch.trim().toLowerCase()
     if (!query) return data.words
-    return data.words.filter(w => `${w.english} ${w.senses.map(s => s.zh).join(' ')}`.toLowerCase().includes(query))
-  }, [data, deferredSearch, open])
+    return data.words.filter(w => (wordSearchIndex.get(w.english) ?? '').includes(query))
+  }, [data, wordSearchIndex, deferredSearch, open])
   const [limit, setLimit] = React.useState(50)
   React.useEffect(() => setLimit(50), [search, activeBook, unit, open])
   return <Dialog.Root open={open} onOpenChange={onOpenChange}><Dialog.Content maxWidth="600px" style={{ maxHeight: '90dvh' }}>
@@ -260,7 +303,10 @@ const AddWordsDialog = React.memo(function AddWordsDialog({ open, onOpenChange, 
       <Text as="label" size="2"><Checkbox checked={favorite} onCheckedChange={v => setFavorite(v === true)} /> 同时收藏</Text>
       <Flex justify="end" gap="3"><Dialog.Close><Button variant="soft" color="gray">取消</Button></Dialog.Close>
         <Button disabled={selected.size === 0} onClick={() => {
-          for (const word of data?.words ?? []) if (selected.has(word.english)) engine.addToReview(word, data?.origins.get(word.english), favorite)
+          const entries = (data?.words ?? [])
+            .filter(word => selected.has(word.english))
+            .map(word => ({ word, origins: data?.origins.get(word.english) }))
+          engine.addManyToReview(entries, favorite)
           onOpenChange(false); setSelected(new Set())
         }}>加入复习（{selected.size}）</Button></Flex>
     </Flex>

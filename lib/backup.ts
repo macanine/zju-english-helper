@@ -1,5 +1,13 @@
 import { dayKey } from './stats'
-import { STORAGE_VALIDATORS, loadReviewNotebook, UPGRADE_BACKUP_KEY } from './storage'
+import {
+  STORAGE_VALIDATORS,
+  UPGRADE_BACKUP_KEY,
+  loadReviewNotebook,
+  normalizeLegacyDayStats,
+  normalizeLegacyPrefs,
+  normalizeLegacySettings,
+  normalizeLegacyWordStats,
+} from './storage'
 import { upgradeCards } from './review'
 import { hasFields, isRecord } from './validation'
 import { flushPendingSaves } from './persistence'
@@ -8,6 +16,19 @@ import { flushPendingSaves } from './persistence'
 type BackupKey = keyof typeof STORAGE_VALIDATORS
 const BACKUP_KEYS = Object.keys(STORAGE_VALIDATORS).filter(key => !['zjueh.wrong-words', 'zjueh.mastered'].includes(key)) as BackupKey[]
 const BACKUP_VERSION = 3
+
+const LEGACY_NORMALIZERS: Partial<Record<BackupKey, (value: unknown) => unknown>> = {
+  'zjueh.word-stats': normalizeLegacyWordStats,
+  'zjueh.day-stats': normalizeLegacyDayStats,
+  'zjueh.settings': normalizeLegacySettings,
+  'zjueh.prefs': normalizeLegacyPrefs,
+}
+
+function normalizeLegacyKey(key: BackupKey, value: unknown): unknown {
+  if (STORAGE_VALIDATORS[key](value)) return value
+  const normalize = LEGACY_NORMALIZERS[key]
+  return normalize ? (normalize(value) ?? value) : value
+}
 
 interface BackupFile {
   app: 'zjueh'
@@ -23,7 +44,7 @@ export function buildBackup(): BackupFile {
   for (const key of BACKUP_KEYS) {
     const raw = localStorage.getItem(key)
     if (raw === null) continue
-    const value: unknown = JSON.parse(raw)
+    const value = normalizeLegacyKey(key, JSON.parse(raw) as unknown)
     if (!STORAGE_VALIDATORS[key](value)) throw new Error(`数据格式无效：${key}`)
     data[key] = value
   }
@@ -74,6 +95,9 @@ export function importBackup(text: string): ImportResult {
         (data['zjueh.mastered'] ?? []) as Parameters<typeof upgradeCards>[1], Date.now())
     }
     delete data['zjueh.wrong-words']; delete data['zjueh.mastered']
+    for (const key of Object.keys(LEGACY_NORMALIZERS) as BackupKey[]) {
+      if (Object.hasOwn(data, key)) data[key] = normalizeLegacyKey(key, data[key])
+    }
   } else if (Object.hasOwn(data, 'zjueh.wrong-words') || Object.hasOwn(data, 'zjueh.mastered')) {
     return { ok: false, error: '当前备份不能包含旧版错题字段。' }
   }

@@ -17,6 +17,11 @@ export interface WordEntry {
   senses: Sense[]
 }
 
+export function sameSense(a: Sense, b: Sense): boolean {
+  return a.pos === b.pos && a.zh === b.zh && a.en === b.en &&
+    a.examples.length === b.examples.length && a.examples.every((e, i) => e === b.examples[i])
+}
+
 export function isSense(value: unknown): value is Sense {
   return hasFields(value, ['pos', 'zh', 'en', 'examples']) &&
     (value.pos === null || isText(value.pos)) &&

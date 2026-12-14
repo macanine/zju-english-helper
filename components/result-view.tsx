@@ -60,6 +60,7 @@ export function ResultView() {
   const { session, stats } = result
   const isReview = session.kind === 'review'
   const accuracy = Math.round((stats.firstTryCorrect / stats.total) * 100)
+  const now = Date.now()
 
   return (
     <Container size="3" px="4" py="6">
@@ -100,12 +101,12 @@ export function ResultView() {
             {engine && engine.sessionKey === encodeSession(session) && <>
               <Text size="2" color="gray">需要重学 {engine.roundSummary.wrong} · 跳过 {engine.roundSummary.skipped} · 仍到期 {dueCount}</Text>
               {engine.roundWrongWords.length > 0 && <Button variant="soft" color="amber" disabled={favorited} onClick={() => {
-                for (const word of engine.roundWrongWords) if (engine.reviewItem(word.english)?.favoriteAt == null) engine.toggleFavorite(word)
+                engine.favoriteWords(engine.roundWrongWords)
                 setFavorited(true)
               }}>{favorited ? '已收藏本轮错词' : '收藏本轮错词'}</Button>}
               {isReview && engine.deck.map(word => {
                 const item = engine.reviewItem(word.english)
-                return item ? <Text key={word.english} size="2">{word.english} · {dueLabel(item, Date.now())}</Text> : null
+                return item ? <Text key={word.english} size="2">{word.english} · {dueLabel(item, now)}</Text> : null
               })}
             </>}
             {dueCount > 0 && (

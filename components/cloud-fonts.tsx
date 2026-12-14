@@ -17,10 +17,12 @@ export function CloudFonts() {
 
     const load = () => {
       idle = undefined
+      if (navigator.onLine === false) return
+      const existing = new Set(
+        Array.from(document.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'), (link) => link.href),
+      )
       for (const href of STYLESHEETS) {
-        const exists = Array.from(document.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))
-          .some((link) => link.href === href)
-        if (exists) continue
+        if (existing.has(href)) continue
         const link = document.createElement('link')
         link.rel = 'stylesheet'
         link.href = href
@@ -28,6 +30,7 @@ export function CloudFonts() {
         link.addEventListener('error', () => link.remove(), { once: true })
         document.head.appendChild(link)
       }
+      window.removeEventListener('online', schedule)
     }
 
     const schedule = () => {

@@ -70,9 +70,9 @@ npm run android:build # 打通用 APK 到 src-tauri/gen/android/app/build/output
 
 ### 本地数据和备份
 
-- 当前业务存储为 `zjueh.review-notebook`、settings、prefs、speech、word-stats、day-stats（均带 zjueh. 前缀），主题单独存储。经用户授权，仅支持上一版完整 SenseCard 错题/已掌握及 v2 备份的一次升级；其他旧结构仍拒绝。升级先将原数据写到 `zjueh.upgrade-backup-v2`，再写新本，成功后移除旧集合键；已有新本绝不重复迁移或重置。备份当前 v3，设置可下载升级前 v2 快照。
+- 当前业务存储为 `zjueh.review-notebook`、settings、prefs、speech、word-stats、day-stats（均带 zjueh. 前缀），主题单独存储。本地存储读取以「至少可用」为原则：自动升级上一版错题/已掌握（含 v1 `{ english, chinese }` 与 v2 SenseCard）并兼容清理旧版 `word-stats`（如 `\u0000` 释义键、空白字符与倒置计数）、`day-stats`、`settings`（如 `.csv` 单元后缀）、`prefs` 与 `speech`；遇到损坏 JSON、非预期结构或局部无效条目时，优先抢救有效条目，无法解析的键安全回落并写回当前默认值，不阻塞用户打开应用。升级先将原数据写到 `zjueh.upgrade-backup-v2`，再写新本，成功后移除旧集合键；已有新本绝不重复迁移或重置。备份当前 v3（导入备份文件仍严格校验结构，支持 v2 备份迁移），设置可下载升级前 v2 快照。`StorageErrorBoundary` 作为最终兜底，保留重试读取、导出原始数据与 `AlertDialog` 确认重置入口。
 - 新增持久化数据时，在 `lib/storage.ts` 增加当前 schema 的校验、首次安装默认值、加载/保存函数，并将键加入 `lib/backup.ts` 的 `BACKUP_KEYS`。不要把主题键误认为业务设置；它由主题切换组件直接读写。
-- 浏览器 API 只能在 effect、事件处理器或有 `typeof window` 守卫的客户端路径使用，避免静态预渲染和水合错误。存储读写错误应明确暴露，不要静默吞掉或用旧数据兜底。
+- 浏览器 API 只能在 effect、事件处理器或有 `typeof window` 守卫的客户端路径使用，避免静态预渲染和水合错误。主动落盘或备份导入的写入错误应明确暴露，不要静默吞掉；本地存储读取应宽容抢救或回落默认值以保证应用可用。
 - 练习作答与跳过的保存由 `lib/persistence.ts` 按键合并，在新题绘制后执行；页面转后台、pagehide、离开练习及备份导出/导入前应落盘。保存失败保留待保存任务，由根布局的 `SaveStatus` 提示并提供重试。主动清空用户数据前取消待保存任务，避免旧记录回写；不要把序列化或 localStorage 写入放回切题的同步路径。
 - 练习与复习的朗读由 `Prefs.practiceTts` 控制，首次安装默认开启。开启时只有听写题会在题目出现时自动朗读，答对后各模式都会朗读答案；关闭时听写题显示释义提示，不调用自动或手动练习朗读。语音服务由 `zjueh.speech` 保存，可选国内 Edge TTS、国际 Edge TTS 和本地浏览器（`browser`），默认国内。云端探测、合成或播放失败时自动使用浏览器语音，不改写保存的服务选择；设置页显示实际使用的服务和音色。失败服务 30 秒后可重试，重试探测时继续提供浏览器兜底，避免禁用朗读或打断焦点。
 
@@ -106,7 +106,7 @@ npm run android:build # 打通用 APK 到 src-tauri/gen/android/app/build/output
 
 - 练习题面与输入区分区显示；英文例句用 `.serif-en`，中文提示独立成行，词性与释义分开对齐，避免把中文提示插进英文句子。字母格按完整单词分组换行，字号根据输入区宽度和最长单词缩放；透明输入层仍保持至少 16px 字号。
 
-- `components/typing-area.tsx` 用单个透明、受控 `<input>` 同时接收桌面键盘和移动软键盘输入；通过新旧 value 的 diff 更新逐字母格子。不要加全局 `keydown` 监听，也不要用 `key` 强制重挂载打字区，否则会打断输入焦点。
+- `components/typing-area.tsx` 用单个透明、受控 `<input>` 同时接收桌面键盘和移动软键盘输入；通过新旧 value 的 diff 触发音效与记错，逐字母格子直接由受控输入推导。不要加全局 `keydown` 监听，也不要用 `key` 强制重挂载打字区，否则会打断输入焦点。
 - 处理输入先经过 `acceptInput()`：裁掉超出答案长度的字符，并吞掉当前答案位置不需要的空格，保证输入与格子逐位对应。首字母提示占据首格，用户照着整词输入时要由 `normalizeInput()` 去掉重复的提示首字母。
 - 保持四种状态 `typing / complete / reveal / error`：正确字符绿色、错误字符红色并保留，退格可修正且已正确字符继续保持正确色；全对后约 420ms 自动推进，空格或 Enter 可立即推进。Tab 跳过并 `preventDefault`，但 Shift+Tab 应允许离开输入区。Esc 显示答案并按错题记。
 - 音效由 `lib/sound.ts` 使用 Web Audio 合成，由 `Prefs.keySound` 控制；只在输入 diff 的事件路径触发一次，不要放入 state updater（Strict Mode 下可能重复执行）。启用练习朗读时，听写模式在题目出现时通过所选语音服务朗读，答对后排队朗读作答答案；普通默写和例句填空不能提前泄露答案。浏览器朗读由 `lib/browser-speech.ts` 使用 `speechSynthesis` 实现，等待首次 `voiceschanged` 并优先选本机英文音色；音色 ID 只在所属服务中匹配，切换服务后失配时自动选英文音色。云端与浏览器共享播放队列，播放结束后才出队；停止朗读要取消合成请求、音频、浏览器朗读和队列，旧请求或取消事件不能启动兜底或后续播放。兜底状态变化不能让同一道听写题重复自动朗读。

@@ -1,4 +1,4 @@
-import { hasUsableExamples, type SenseCard } from './model'
+import { hasUsableExamples, sameSense, type SenseCard } from './model'
 import { dayKey, recordAnswer } from './stats'
 import {
   loadDayStats,
@@ -71,6 +71,7 @@ export class GameEngine {
   showFirstLetter = false
 
   private notebook = new Map<string, ReviewItem>()
+  private notebookSnapshot: ReviewItem[] | null = null
   private reviewRevisions = new Map<string, number>()
   private reviewedWords = new Set<string>()
   private failedWords = new Set<string>()
@@ -81,8 +82,10 @@ export class GameEngine {
   private origins = new Map<string, WordOrigin[]>()
   /** 单词级学习记录（错误次数 / 最近作答），用于复习排序与错题本展示 */
   private wordStats: Record<string, WordStat> = {}
+  private wordStatsSnapshot: Record<string, WordStat> | null = null
   /** 每日练习记录（今日概览 / 连续天数） */
   private days: Record<string, DayStat> = {}
+  private dayStatsSnapshot: Record<string, DayStat> | null = null
   private listeners = new Set<() => void>()
   private firstTryCorrect = 0
   private startedAt = 0
@@ -114,21 +117,39 @@ export class GameEngine {
   }
 
   get wrongWords(): SenseCard[] {
-    return this.reviewItems.filter(item => item.firstWrongAt !== null && item.schedule?.status === 'active')
-      .map(item => ({ ...item.word, sense: item.word.senses[0] }))
+    const out: SenseCard[] = []
+    for (const item of this.notebook.values()) {
+      if (item.firstWrongAt !== null && item.schedule?.status === 'active') {
+        out.push({ ...item.word, sense: item.word.senses[0] })
+      }
+    }
+    return out
   }
 
   get wrongCount(): number {
-    return this.wrongWords.length
+    let count = 0
+    for (const item of this.notebook.values()) {
+      if (item.firstWrongAt !== null && item.schedule?.status === 'active') count++
+    }
+    return count
   }
 
   get masteredWords(): SenseCard[] {
-    return this.reviewItems.filter(item => item.schedule?.status === 'consolidated')
-      .map(item => ({ ...item.word, sense: item.word.senses[0] }))
+    const out: SenseCard[] = []
+    for (const item of this.notebook.values()) {
+      if (item.schedule?.status === 'consolidated') {
+        out.push({ ...item.word, sense: item.word.senses[0] })
+      }
+    }
+    return out
   }
 
   get masteredCount(): number {
-    return this.masteredWords.length
+    let count = 0
+    for (const item of this.notebook.values()) {
+      if (item.schedule?.status === 'consolidated') count++
+    }
+    return count
   }
 
   isMastered(card: SenseCard): boolean {
@@ -139,6 +160,7 @@ export class GameEngine {
   masterWord(card: SenseCard) {
     const item = this.ensureItem(card)
     item.schedule = { ...initialSchedule(Date.now(), (item.schedule?.revision ?? 0) + 1), status: 'consolidated', stage: 6 }
+    this.notebookSnapshot = null
     this.persist()
     this.notify()
   }
@@ -148,21 +170,59 @@ export class GameEngine {
     this.restartReview(card)
   }
 
-  get reviewItems(): ReviewItem[] { return [...this.notebook.values()] }
-  get dueCount(): number { return this.reviewItems.filter(item => isDue(item, Date.now())).length }
+  get reviewItems(): ReviewItem[] {
+    return (this.notebookSnapshot ??= [...this.notebook.values()])
+  }
+  get dueCount(): number {
+    const now = Date.now()
+    let count = 0
+    for (const item of this.notebook.values()) {
+      if (isDue(item, now)) count++
+    }
+    return count
+  }
   get roundWrongWords(): SenseCard[] { return [...this.roundWrong.values()] }
   get roundSummary() { return { wrong: this.failedWords.size, skipped: this.skipped, remaining: this.dueCount } }
   reviewItem(english: string): ReviewItem | undefined { return this.notebook.get(english) }
 
   private ensureItem(word: WordEntry, origins: WordOrigin[] = []): ReviewItem {
     const now = Date.now()
-    const item = this.notebook.get(word.english) ?? newReviewItem(word, now)
-    item.word = { english: word.english, senses: [...new Map([...item.word.senses, ...word.senses]
-      .map(sense => [JSON.stringify(sense), sense])).values()] }
-    item.origins = [...new Map([...item.origins, ...origins].map(o => [`${o.bookId}/${o.unitId}`, o])).values()]
-    item.updatedAt = now
-    this.notebook.set(word.english, item)
-    return item
+    const existing = this.notebook.get(word.english)
+    if (!existing) {
+      const created = newReviewItem(word, now)
+      if (origins.length > 0) {
+        created.origins = [...new Map(origins.map(o => [`${o.bookId}/${o.unitId}`, o])).values()]
+      }
+      this.notebook.set(word.english, created)
+      this.notebookSnapshot = null
+      return created
+    }
+
+    let nextSenses = existing.word.senses
+    for (const sense of word.senses) {
+      if (!nextSenses.some((s) => sameSense(s, sense))) {
+        if (nextSenses === existing.word.senses) nextSenses = [...existing.word.senses]
+        nextSenses.push(sense)
+      }
+    }
+    if (nextSenses !== existing.word.senses) {
+      existing.word = { english: word.english, senses: nextSenses }
+    }
+
+    if (origins.length > 0) {
+      let nextOrigins = existing.origins
+      for (const origin of origins) {
+        if (!nextOrigins.some((o) => o.bookId === origin.bookId && o.unitId === origin.unitId)) {
+          if (nextOrigins === existing.origins) nextOrigins = [...existing.origins]
+          nextOrigins.push(origin)
+        }
+      }
+      existing.origins = nextOrigins
+    }
+
+    existing.updatedAt = now
+    this.notebookSnapshot = null
+    return existing
   }
 
   toggleFavorite(word: WordEntry, origins: WordOrigin[] = []) {
@@ -171,20 +231,48 @@ export class GameEngine {
     this.persist(true); this.notify()
   }
 
+  favoriteWords(words: readonly WordEntry[]) {
+    if (words.length === 0) return
+    const now = Date.now()
+    let changed = false
+    for (const word of words) {
+      const existing = this.notebook.get(word.english)
+      if (existing?.favoriteAt != null) continue
+      const item = this.ensureItem(word, this.origins.get(word.english))
+      item.favoriteAt = now
+      changed = true
+    }
+    if (changed) {
+      this.persist(true)
+      this.notify()
+    }
+  }
+
   focusWord(word: WordEntry) {
+    const now = Date.now()
     const item = this.ensureItem(word, this.origins.get(word.english))
-    item.favoriteAt ??= Date.now()
-    item.manuallyAddedAt ??= Date.now()
-    if (!item.schedule) item.schedule = initialSchedule(Date.now())
+    item.favoriteAt ??= now
+    item.manuallyAddedAt ??= now
+    if (!item.schedule) item.schedule = initialSchedule(now)
     this.persist(true); this.notify()
   }
 
   addToReview(word: WordEntry, origins: WordOrigin[] = [], favorite = false) {
-    const item = this.ensureItem(word, origins)
-    item.manuallyAddedAt ??= Date.now()
-    if (favorite) item.favoriteAt ??= Date.now()
-    if (!item.schedule) item.schedule = initialSchedule(Date.now())
-    else if (item.schedule.status === 'paused') item.schedule = { ...item.schedule, status: 'active', revision: item.schedule.revision + 1 }
+    this.addManyToReview([{ word, origins }], favorite)
+  }
+
+  addManyToReview(entries: readonly { word: WordEntry; origins?: WordOrigin[] }[], favorite = false) {
+    if (entries.length === 0) return
+    const now = Date.now()
+    for (const entry of entries) {
+      const item = this.ensureItem(entry.word, entry.origins)
+      item.manuallyAddedAt ??= now
+      if (favorite) item.favoriteAt ??= now
+      if (!item.schedule) item.schedule = initialSchedule(now)
+      else if (item.schedule.status === 'paused') {
+        item.schedule = { ...item.schedule, status: 'active', revision: item.schedule.revision + 1 }
+      }
+    }
     this.persist(true); this.notify()
   }
 
@@ -193,13 +281,15 @@ export class GameEngine {
     if (!item?.schedule) return
     item.schedule = { ...item.schedule, status: item.schedule.status === 'paused' ? 'active' : 'paused', revision: item.schedule.revision + 1 }
     item.updatedAt = Date.now()
+    this.notebookSnapshot = null
     this.persist(true); this.notify()
   }
 
   restartReview(word: WordEntry) {
+    const now = Date.now()
     const item = this.ensureItem(word)
-    item.schedule = initialSchedule(Date.now(), (item.schedule?.revision ?? 0) + 1)
-    item.manuallyAddedAt ??= Date.now()
+    item.schedule = initialSchedule(now, (item.schedule?.revision ?? 0) + 1)
+    item.manuallyAddedAt ??= now
     this.persist(true); this.notify()
   }
 
@@ -207,11 +297,13 @@ export class GameEngine {
     const item = this.notebook.get(english)
     if (!item) return
     item.note = note.slice(0, 2000); item.updatedAt = Date.now()
+    this.notebookSnapshot = null
     this.persist(true); this.notify()
   }
 
   removeReviewItem(english: string) {
-    this.notebook.delete(english)
+    if (!this.notebook.delete(english)) return
+    this.notebookSnapshot = null
     this.persist(true); this.notify()
   }
 
@@ -227,11 +319,11 @@ export class GameEngine {
   }
 
   allWordStats(): Record<string, WordStat> {
-    return { ...this.wordStats }
+    return (this.wordStatsSnapshot ??= { ...this.wordStats })
   }
 
   dayStats(): Record<string, DayStat> {
-    return { ...this.days }
+    return (this.dayStatsSnapshot ??= { ...this.days })
   }
 
   /** 本会话已用时（结果页与练习页计时共用同一来源） */
@@ -335,6 +427,7 @@ export class GameEngine {
         canAdvance: this.canAdvance && this.reviewRevisions.has(word.english) && !this.failedWords.has(word.english) && !this.reviewedWords.has(word.english),
         expectedRevision: this.reviewRevisions.get(word.english) })
       this.notebook.set(word.english, next)
+      if (next !== item) this.notebookSnapshot = null
       this.persist(true)
       if (firstTry && next !== item) this.reviewedWords.add(word.english)
     }
@@ -349,17 +442,20 @@ export class GameEngine {
     const now = Date.now()
     const key = card.english
     const prev = this.wordStats[key] ?? EMPTY_WORD_STAT
+    const lastSeen = Math.max(now, prev.lastSeen)
     this.wordStats[key] = {
       attempts: prev.attempts + 1,
       wrongs: prev.wrongs + (firstTry ? 0 : 1),
-      lastSeen: now,
-      lastWrong: firstTry ? prev.lastWrong : now,
+      lastSeen,
+      lastWrong: firstTry ? Math.min(prev.lastWrong, lastSeen) : lastSeen,
     }
+    this.wordStatsSnapshot = null
     deferSave('word-stats', () => saveWordStats(this.wordStats))
 
     const elapsed = this.lastTick ? Math.min(Math.max(0, now - this.lastTick), MAX_ANSWER_MS) : 0
     this.lastTick = now
     this.days = recordAnswer(this.days, dayKey(new Date(now)), firstTry, elapsed)
+    this.dayStatsSnapshot = null
     deferSave('day-stats', () => saveDayStats(this.days))
   }
 
@@ -373,7 +469,12 @@ export class GameEngine {
   }
 
   clearWrongWords() {
-    for (const item of this.reviewItems) if (item.firstWrongAt !== null) this.notebook.delete(item.word.english)
+    let deleted = false
+    for (const item of this.notebook.values()) {
+      if (item.firstWrongAt !== null && this.notebook.delete(item.word.english)) deleted = true
+    }
+    if (!deleted) return
+    this.notebookSnapshot = null
     this.persist()
     this.notify()
   }

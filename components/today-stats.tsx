@@ -1,5 +1,6 @@
 'use client'
 
+import * as React from 'react'
 import Link from 'next/link'
 import { ArrowRight, CalendarDays, Flame, NotebookText } from 'lucide-react'
 import { Badge, Box, Button, Card, Flex, Heading, Text } from '@radix-ui/themes'
@@ -17,14 +18,24 @@ function weekdayLabel(key: string, today: string) {
 export function TodayCard({ dueCount = 0 }: { dueCount?: number }) {
   const days = useDayStats()
   const today = dayKey()
-  const { words, accuracy, durationText } = summarizeDay(days[today] ?? EMPTY_DAY)
-  const streak = streakDays(days, today)
-  const recent = recentDays(days, today, 7)
-  const max = Math.max(1, ...recent.map((d) => d.stat.words))
-  const weekTotal = recent.reduce((sum, day) => sum + day.stat.words, 0)
-  const chartLabel = `近 7 天练习量：${recent
-    .map((day) => `${weekdayLabel(day.key, today)} ${day.stat.words} 词`)
-    .join('，')}`
+  const { words, accuracy, durationText, streak, recent, max, weekTotal, chartLabel } = React.useMemo(() => {
+    const summary = summarizeDay(days[today] ?? EMPTY_DAY)
+    const nextStreak = streakDays(days, today)
+    const nextRecent = recentDays(days, today, 7)
+    const nextMax = Math.max(1, ...nextRecent.map((d) => d.stat.words))
+    const nextWeekTotal = nextRecent.reduce((sum, day) => sum + day.stat.words, 0)
+    const nextChartLabel = `近 7 天练习量：${nextRecent
+      .map((day) => `${weekdayLabel(day.key, today)} ${day.stat.words} 词`)
+      .join('，')}`
+    return {
+      ...summary,
+      streak: nextStreak,
+      recent: nextRecent,
+      max: nextMax,
+      weekTotal: nextWeekTotal,
+      chartLabel: nextChartLabel,
+    }
+  }, [days, today])
 
   return (
     <Card size={{ initial: '2', sm: '3' }} className="today-card anim-in-up">

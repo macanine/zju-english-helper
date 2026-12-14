@@ -59,6 +59,23 @@ const EMPTY_CARDS: SenseCard[] = []
 const EMPTY_WORD_STATS: Record<string, WordStat> = {}
 const EMPTY_DAY_STATS: Record<string, DayStat> = {}
 
+const minuteListeners = new Set<() => void>()
+let minuteTimer: ReturnType<typeof setInterval> | null = null
+
+function subscribeMinuteTick(listener: () => void): () => void {
+  minuteListeners.add(listener)
+  minuteTimer ??= setInterval(() => {
+    minuteListeners.forEach((l) => l())
+  }, 30_000)
+  return () => {
+    minuteListeners.delete(listener)
+    if (minuteListeners.size === 0 && minuteTimer !== null) {
+      clearInterval(minuteTimer)
+      minuteTimer = null
+    }
+  }
+}
+
 /** 页头只订阅数量，不复制整个错题本，也不因无关作答重新渲染。 */
 export function useWrongCount(): number {
   const engine = useEngine()
@@ -68,10 +85,25 @@ export function useWrongCount(): number {
     const sync = () => setCount(readWrongCount(engine))
     sync()
     const unsubscribe = engine.onChange(sync)
-    const timer = setInterval(sync, 30_000)
-    return () => { unsubscribe(); clearInterval(timer) }
+    const unsubscribeTick = subscribeMinuteTick(sync)
+    return () => { unsubscribe(); unsubscribeTick() }
   }, [engine])
   return count
+}
+
+function readWordFlags(engine: GameEngine, english: string): number {
+  const item = engine.reviewItem(english)
+  return (item?.favoriteAt != null ? 1 : 0) | (item?.schedule != null ? 2 : 0)
+}
+
+export function useWordReviewFlags(engine: GameEngine, english: string): { favorite: boolean; inPlan: boolean } {
+  const [flags, setFlags] = React.useState(() => readWordFlags(engine, english))
+  React.useEffect(() => {
+    const sync = () => setFlags(readWordFlags(engine, english))
+    sync()
+    return engine.onChange(sync)
+  }, [engine, english])
+  return { favorite: (flags & 1) !== 0, inPlan: (flags & 2) !== 0 }
 }
 
 export function useReviewNotebook() {

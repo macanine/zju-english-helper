@@ -22,12 +22,28 @@ import { LoadingProgress } from '@/components/loading-progress'
 import { WordDisplay, type WordSection } from '@/components/word-table'
 import { ReviewWordActions } from '@/components/review-word-actions'
 import { indexWordOrigins, unitLabel, loadWords, type UnitWords } from '@/lib/data'
-import { useBooks, useSettings, useReviewNotebook } from '@/lib/hooks'
+import type { GameEngine } from '@/lib/engine'
+import { useBooks, useEngine, useSettings, useWordReviewFlags } from '@/lib/hooks'
+import type { WordEntry } from '@/lib/model'
+import type { WordOrigin } from '@/lib/review'
 import { encodeSession } from '@/lib/session'
 import { DEFAULT_SETTINGS } from '@/lib/storage'
 
 /** 列表首屏只渲染这么多条，其余靠「显示更多」，避免整册 900+ 词一次性铺满 DOM */
 const PAGE_SIZE = 50
+
+const BrowseWordActions = React.memo(function BrowseWordActions({
+  engine,
+  word,
+  origins,
+}: {
+  engine: GameEngine
+  word: WordEntry
+  origins?: WordOrigin[]
+}) {
+  const { favorite, inPlan } = useWordReviewFlags(engine, word.english)
+  return <ReviewWordActions engine={engine} word={word} favorite={favorite} inPlan={inPlan} origins={origins} />
+})
 
 /** /browse：预习整本词库 —— 词典表格里看释义与例句，点按整行朗读 */
 export function BrowseView() {
@@ -35,8 +51,7 @@ export function BrowseView() {
   const searchParams = useSearchParams()
   const { books, error: booksError } = useBooks()
   const [settings] = useSettings()
-  const { engine, items } = useReviewNotebook()
-  const byWord = React.useMemo(() => new Map(items.map(item => [item.word.english, item])), [items])
+  const engine = useEngine()
 
   // 选择状态放在 URL 查询串里（units 缺省 = 全部单元），刷新 / 分享不丢
   const bookId = books?.some((b) => b.id === searchParams.get('book')) ? searchParams.get('book')! : (books?.[0]?.id ?? '')
@@ -46,8 +61,7 @@ export function BrowseView() {
     if (!unitsParam) return bookUnits
     const valid = unitsParam.split(',').filter((u) => bookUnits.includes(u))
     return valid.length > 0 ? valid : bookUnits
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookId, unitsParam])
+  }, [bookUnits, unitsParam])
 
   const update = (next: { bookId?: string; unitIds?: string[] | 'all' }) => {
     const b = next.bookId ?? bookId
@@ -59,7 +73,7 @@ export function BrowseView() {
     router.replace(`/browse?${p.toString()}`, { scroll: false })
   }
 
-  // 按单元逐个加载，保留分组顺序
+  // 按单元逐个加载，合并同帧完成批次后更新，避免多单元依次触发整页重算
   const unitKey = `${bookId}\u0000${unitIds.join(',')}`
   const [groups, setGroups] = React.useState<UnitWords[] | null>(null)
   const [error, setError] = React.useState<string | null>(null)
@@ -68,34 +82,63 @@ export function BrowseView() {
   React.useEffect(() => {
     if (!bookId || unitIds.length === 0) return
     let cancelled = false
+    let frame: number | null = null
+    let doneCount = 0
     setGroups(null)
     setError(null)
     setLoadedUnits(0)
     setLoadingUnits(true)
     const nextGroups: Array<UnitWords | null> =
       Array.from({ length: unitIds.length }, () => null)
+
+    const flush = (immediate = false) => {
+      if (cancelled) return
+      const snapshot = nextGroups.filter((group): group is UnitWords => group !== null)
+      const apply = () => {
+        setLoadedUnits(doneCount)
+        setGroups(snapshot)
+      }
+      if (immediate) apply()
+      else React.startTransition(apply)
+    }
+
+    const scheduleFlush = () => {
+      if (frame !== null || cancelled) return
+      frame = window.requestAnimationFrame(() => {
+        frame = null
+        flush(false)
+      })
+    }
+
     Promise.all(
       unitIds.map(async (unit, index) => {
         try {
           const words = await loadWords(bookId, [unit])
           if (!cancelled) {
             nextGroups[index] = { unitId: unit, words }
-            setGroups(nextGroups.filter((group): group is UnitWords => group !== null))
           }
         } catch (err: unknown) {
           if (!cancelled) setError(err instanceof Error ? err.message : String(err))
         } finally {
-          if (!cancelled) setLoadedUnits((count) => count + 1)
+          if (!cancelled) {
+            doneCount += 1
+            scheduleFlush()
+          }
         }
       }),
     ).then(() => {
+      if (frame !== null) {
+        window.cancelAnimationFrame(frame)
+        frame = null
+      }
       if (!cancelled) {
-        setGroups(nextGroups.filter((group): group is UnitWords => group !== null))
+        flush(true)
         setLoadingUnits(false)
       }
     })
     return () => {
       cancelled = true
+      if (frame !== null) window.cancelAnimationFrame(frame)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unitKey])
@@ -104,34 +147,28 @@ export function BrowseView() {
   React.useEffect(() => setVisibleLimit(PAGE_SIZE), [unitKey])
   const originsByWord = React.useMemo(() => indexWordOrigins(bookId, groups ?? []), [bookId, groups])
 
-  if (!books) {
-    return (
-      <Container size="3" px="4" py="6">
-        <CardSkeleton />
-      </Container>
-    )
-  }
+  const { totalVisible, sections, shown } = React.useMemo(() => {
+    const visibleGroups = groups ?? []
+    let total = 0
+    for (const g of visibleGroups) total += g.words.length
+    const list: WordSection[] = []
+    let count = 0
+    for (const g of visibleGroups) {
+      if (count >= visibleLimit) break
+      if (g.words.length === 0) continue
+      const take = g.words.slice(0, visibleLimit - count)
+      count += take.length
+      list.push({
+        key: g.unitId,
+        // 多单元时才显示分组行；数量取该组匹配到的词数
+        label: unitIds.length > 1 ? `Unit ${unitLabel(g.unitId)} · ${g.words.length} 词` : undefined,
+        words: take,
+      })
+    }
+    return { totalVisible: total, sections: list, shown: count }
+  }, [groups, visibleLimit, unitIds.length])
 
-  const isAllUnits = unitIds.length === bookUnits.length
-
-  const visibleGroups = groups ?? []
-  const totalVisible = visibleGroups.reduce((acc, g) => acc + g.words.length, 0)
-  const sections: WordSection[] = []
-  let shown = 0
-  for (const g of visibleGroups) {
-    if (shown >= visibleLimit) break
-    if (g.words.length === 0) continue
-    const take = g.words.slice(0, visibleLimit - shown)
-    shown += take.length
-    sections.push({
-      key: g.unitId,
-      // 多单元时才显示分组行；数量取该组匹配到的词数
-      label: unitIds.length > 1 ? `Unit ${unitLabel(g.unitId)} · ${g.words.length} 词` : undefined,
-      words: take,
-    })
-  }
-
-  const practiceHref = () => {
+  const practiceHref = React.useMemo(() => {
     const base = settings ?? DEFAULT_SETTINGS
     return `/practice?${encodeSession({
       kind: 'practice',
@@ -146,7 +183,24 @@ export function BrowseView() {
         ...(base.includeConsolidated ? { includeConsolidated: true } : {}),
       },
     })}`
+  }, [settings, bookId, unitIds])
+
+  const renderActions = React.useMemo(() => {
+    if (!engine) return undefined
+    return (word: WordEntry) => (
+      <BrowseWordActions engine={engine} word={word} origins={originsByWord.get(word.english)} />
+    )
+  }, [engine, originsByWord])
+
+  if (!books) {
+    return (
+      <Container size="3" px="4" py="6">
+        <CardSkeleton />
+      </Container>
+    )
   }
+
+  const isAllUnits = unitIds.length === bookUnits.length
 
   return (
     <Container size="3" px="4" py="6">
@@ -208,7 +262,7 @@ export function BrowseView() {
               disabled={totalVisible === 0}
               className="w-full"
             >
-              <Link href={practiceHref()}>
+              <Link href={practiceHref}>
                 <Play size={16} />
                 练习当前范围
               </Link>
@@ -239,11 +293,7 @@ export function BrowseView() {
             {loadingUnits && (
               <LoadingProgress label="正在继续加载词条…" loaded={loadedUnits} total={unitIds.length} />
             )}
-            <WordDisplay sections={sections} renderActions={engine ? word => {
-              const item = byWord.get(word.english)
-              return <ReviewWordActions engine={engine} word={word} favorite={item?.favoriteAt != null}
-                inPlan={item?.schedule != null} origins={originsByWord.get(word.english)} />
-            } : undefined} />
+            <WordDisplay sections={sections} renderActions={renderActions} />
             {totalVisible > shown && (
               <Flex justify="center" py="2">
                 <Button

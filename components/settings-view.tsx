@@ -148,6 +148,27 @@ export function SettingsView() {
   const dueCount = useWrongCount()
   const days = useDayStats()
 
+  const prefsRef = React.useRef(prefs)
+  prefsRef.current = prefs
+  const handleVoiceChange = React.useCallback((voiceURI: string | null) => {
+    if (prefsRef.current) update({ ...prefsRef.current, voiceURI })
+  }, [update])
+
+  const { favoriteCount, consolidatedCount } = React.useMemo(() => {
+    let favorites = 0
+    let consolidated = 0
+    for (const item of items) {
+      if (item.favoriteAt !== null) favorites++
+      if (item.schedule?.status === 'consolidated') consolidated++
+    }
+    return { favoriteCount: favorites, consolidatedCount: consolidated }
+  }, [items])
+
+  const todayWords = React.useMemo(
+    () => summarizeDay(days[dayKey()] ?? EMPTY_DAY).words,
+    [days],
+  )
+
   if (!prefs) {
     return (
       <Container size="3" px="4" py="6">
@@ -155,8 +176,6 @@ export function SettingsView() {
       </Container>
     )
   }
-
-  const today = summarizeDay(days[dayKey()] ?? EMPTY_DAY)
 
   return (
     <Container size="3" px="4" py="6">
@@ -224,7 +243,7 @@ export function SettingsView() {
               value={prefs.voiceURI}
               canSpeak={canSpeak}
               loading={speechProvider.status === 'checking'}
-              onChange={(voiceURI) => update({ ...prefs, voiceURI })}
+              onChange={handleVoiceChange}
             />
           </Box>
           <Box className="settings-rate-block">
@@ -331,9 +350,9 @@ export function SettingsView() {
             className="rounded-xl bg-[var(--gray-a2)]"
           >
             <Stat value={String(dueCount)} label="待复习" />
-            <Stat value={String(items.filter(i => i.favoriteAt !== null).length)} label="收藏" />
-            <Stat value={String(items.filter(i => i.schedule?.status === 'consolidated').length)} label="已稳固" />
-            <Stat value={`${today.words}`} label="今日练习（词）" />
+            <Stat value={String(favoriteCount)} label="收藏" />
+            <Stat value={String(consolidatedCount)} label="已稳固" />
+            <Stat value={`${todayWords}`} label="今日练习（词）" />
           </Flex>
           <DataSection />
         </SectionCard>
@@ -342,7 +361,7 @@ export function SettingsView() {
   )
 }
 
-function VoicePicker({
+const VoicePicker = React.memo(function VoicePicker({
   voices,
   value,
   canSpeak,
@@ -357,30 +376,43 @@ function VoicePicker({
 }) {
   const [open, setOpen] = React.useState(false)
   const [search, setSearch] = React.useState('')
-  const selected = voices.find((voice) => voice.id === value)
-  // 当前服务不存在保存的音色时，实际朗读会自动选择英文音色。
-  const selectedValue = selected?.id ?? null
-  const edgeQuickVoices = [
-    voices.find((voice) => voice.id === 'en-GB-SoniaNeural'),
-    voices.find((voice) => voice.id === 'en-GB-LibbyNeural'),
-    voices.find((voice) => voice.id === 'en-GB-RyanNeural'),
-    voices.find((voice) => voice.id === 'en-US-AvaNeural'),
-  ].filter((voice): voice is SpeechVoice => Boolean(voice))
-  const suggestedVoices = edgeQuickVoices.length > 0 ? edgeQuickVoices : voices.slice(0, 4)
-  const quickVoices = selected && !suggestedVoices.some((voice) => voice.id === selected.id)
-    ? [selected, ...suggestedVoices.slice(0, 3)]
-    : suggestedVoices
-  const filteredVoices = voices.filter((voice) =>
-    `${voice.name} ${voice.locale} ${voice.gender ?? ''}`.toLowerCase().includes(search.trim().toLowerCase()),
-  )
-  const groups = Array.from(
-    filteredVoices.reduce((map, voice) => {
-      const list = map.get(voice.locale) ?? []
+  const deferredSearch = React.useDeferredValue(search)
+
+  const { selectedValue, quickVoices } = React.useMemo(() => {
+    const selected = voices.find((voice) => voice.id === value)
+    // 当前服务不存在保存的音色时，实际朗读会自动选择英文音色。
+    const resolvedValue = selected?.id ?? null
+    const edgeQuickVoices = [
+      voices.find((voice) => voice.id === 'en-GB-SoniaNeural'),
+      voices.find((voice) => voice.id === 'en-GB-LibbyNeural'),
+      voices.find((voice) => voice.id === 'en-GB-RyanNeural'),
+      voices.find((voice) => voice.id === 'en-US-AvaNeural'),
+    ].filter((voice): voice is SpeechVoice => Boolean(voice))
+    const suggestedVoices = edgeQuickVoices.length > 0 ? edgeQuickVoices : voices.slice(0, 4)
+    const quick = selected && !suggestedVoices.some((voice) => voice.id === selected.id)
+      ? [selected, ...suggestedVoices.slice(0, 3)]
+      : suggestedVoices
+    return { selectedValue: resolvedValue, quickVoices: quick }
+  }, [voices, value])
+
+  const { filteredCount, groups } = React.useMemo(() => {
+    if (!open) return { filteredCount: 0, groups: [] as [string, SpeechVoice[]][] }
+    const query = deferredSearch.trim().toLowerCase()
+    const filtered = !query ? voices : voices.filter((voice) =>
+      `${voice.name} ${voice.locale} ${voice.gender ?? ''}`.toLowerCase().includes(query),
+    )
+    const grouped = new Map<string, SpeechVoice[]>()
+    for (const voice of filtered) {
+      let list = grouped.get(voice.locale)
+      if (!list) {
+        list = []
+        grouped.set(voice.locale, list)
+      }
       list.push(voice)
-      map.set(voice.locale, list)
-      return map
-    }, new Map<string, SpeechVoice[]>()).entries(),
-  )
+    }
+    return { filteredCount: filtered.length, groups: Array.from(grouped.entries()) }
+  }, [open, voices, deferredSearch])
+
   const choose = (id: string | null) => onChange(id)
 
   return (
@@ -491,13 +523,13 @@ function VoicePicker({
                 </div>
               </Box>
             ))}
-            {!loading && filteredVoices.length === 0 && <Text as="p" size="2" color="gray">没有匹配的音色。</Text>}
+            {!loading && filteredCount === 0 && <Text as="p" size="2" color="gray">没有匹配的音色。</Text>}
           </div>
         </ScrollArea>
       </Dialog.Content>
     </Dialog.Root>
   )
-}
+})
 
 /** 导出 / 导入本地数据（纯前端，文件不经过服务器） */
 function DataSection() {

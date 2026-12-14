@@ -50,6 +50,26 @@ test('importBackup 覆盖写入当前版本备份', () => {
   assert.equal(JSON.parse(store.get('zjueh.review-notebook')!)[0].word.english, card.english)
 })
 
+test('importBackup 支持包含旧版 word-stats 与 settings 的 v2 备份', () => {
+  const text = JSON.stringify({
+    app: 'zjueh',
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    data: {
+      'zjueh.settings': { bookId: 'book2', units: ['unit1-1.csv'] },
+      'zjueh.word-stats': {
+        'apple\u0000苹果': { attempts: 1, wrongs: 2, lastSeen: 0, lastWrong: 500 },
+      },
+      'zjueh.wrong-words': [card],
+    },
+  })
+  assert.deepEqual(importBackup(text), { ok: true, keys: 3 })
+  assert.deepEqual(JSON.parse(store.get('zjueh.word-stats')!), {
+    apple: { attempts: 2, wrongs: 2, lastSeen: 500, lastWrong: 500 },
+  })
+  assert.deepEqual(JSON.parse(store.get('zjueh.settings')!).units, ['unit1-1'])
+})
+
 test('importBackup 拒绝旧版本、非法和空备份', () => {
   assert.deepEqual(importBackup('not json'), { ok: false, error: '文件不是有效的 JSON。' })
   assert.equal(importBackup(JSON.stringify({
